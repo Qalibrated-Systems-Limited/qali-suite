@@ -155,6 +155,13 @@ export const employeeClaims = pgTable(
     approvedAt: timestamp("approved_at", { withTimezone: true }),
     approvedById: text("approved_by_id"),
     approvedByName: text("approved_by_name"),
+    /* The chain before the MD (claims_pass_line_manager_cfo_and_md). */
+    lineApprovedAt: timestamp("line_approved_at", { withTimezone: true }),
+    lineApprovedById: text("line_approved_by_id"),
+    lineApprovedByName: text("line_approved_by_name"),
+    cfoApprovedAt: timestamp("cfo_approved_at", { withTimezone: true }),
+    cfoApprovedById: text("cfo_approved_by_id"),
+    cfoApprovedByName: text("cfo_approved_by_name"),
     rejectedAt: timestamp("rejected_at", { withTimezone: true }),
     rejectedById: text("rejected_by_id"),
     rejectedByName: text("rejected_by_name"),

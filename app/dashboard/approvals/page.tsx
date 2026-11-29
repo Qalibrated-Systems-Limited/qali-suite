@@ -42,7 +42,6 @@ import {
   BILL_APPROVER_ROLES,
   LEAVE_APPROVER_ROLES,
   LOAN_APPROVER_ROLES,
-  CLAIM_APPROVER_ROLES,
   NCR_AUTHORIZER_ROLES,
 } from "@/lib/business-rules";
 
@@ -611,7 +610,8 @@ async function PendingLoansSection({ role }: { role: string }) {
 }
 
 async function PendingAdvances({ role }: { role: string }) {
-  if (!CLAIM_APPROVER_ROLES.has(role)) return null;
+  // Line managers can be any role: the queue itself holds only the claims at
+  // the step this person signs.
   const rows = await getPendingAdvances(50);
   return (
     <PendingSectionShell
@@ -623,7 +623,6 @@ async function PendingAdvances({ role }: { role: string }) {
 }
 
 async function PendingReimbursements({ role }: { role: string }) {
-  if (!CLAIM_APPROVER_ROLES.has(role)) return null;
   const rows = await getPendingReimbursements(50);
   return (
     <PendingSectionShell

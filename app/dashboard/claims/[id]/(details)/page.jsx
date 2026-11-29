@@ -1,6 +1,7 @@
 import { auth } from "@/auth";
 import { redirect, notFound } from "next/navigation";
-import { getClaimById } from "@/app/db/actions/claim-actions";
+import { getClaimById, getClaimApprovalChainPg, getClaimPayeePg } from "@/app/db/actions/claim-actions";
+import ClaimApprovalChain, { ClaimPayeeCard } from "../../components/ClaimApprovalChain";
 import { getSignedUrl } from "@/lib/cloudinary";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -89,11 +90,14 @@ export default async function ClaimDetailPage({ params }) {
    * gates are the source of truth; `hasRole` is how the rest of the app asks.
    */
   const isOwner = claim.employee.userId === user.id;
-  const canApprove = hasRole(user, CLAIM_APPROVE_ROLES);
   const canPay = hasRole(user, CLAIM_PAY_ROLES);
+  // Line manager → CFO → MD: whoever signs the current step may act on it.
+  const [chain, payee] = await Promise.all([getClaimApprovalChainPg(claim._id), getClaimPayeePg(claim._id)]);
+  const canApprove = Boolean(chain?.canSign);
+  const signedAStep = chain?.steps?.some((s) => s.by && s.by === user.name);
 
   // Owner, approvers and the people who pay may read a claim.
-  if (!isOwner && !canApprove && !canPay) {
+  if (!isOwner && !canApprove && !canPay && !hasRole(user, CLAIM_APPROVE_ROLES) && !signedAStep) {
     redirect("/dashboard/my-claims");
   }
 
@@ -158,6 +162,9 @@ export default async function ClaimDetailPage({ params }) {
           <ClaimStatusBadge status={claim.status} />
           <ClaimTypeBadge claimType={claim.claimType} />
         </div>
+
+        {chain && <ClaimApprovalChain chain={chain} />}
+        {payee && (isOwner || canApprove || canPay) && <ClaimPayeeCard payee={payee} />}
 
         <div className="flex flex-wrap gap-2">
           {/* Owner can edit draft or rejected claims */}

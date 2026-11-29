@@ -953,6 +953,12 @@ export async function submitClaim(
       submittedAt: new Date(),
       submittedById: by.id ?? null,
       submittedByName: by.name ?? null,
+      lineApprovedAt: null,
+      lineApprovedById: null,
+      lineApprovedByName: null,
+      cfoApprovedAt: null,
+      cfoApprovedById: null,
+      cfoApprovedByName: null,
       updatedAt: new Date(),
     })
     .where(eq(employeeClaims.id, claimId))
@@ -1009,6 +1015,12 @@ export async function recallClaim(tx: Tx, claimId: string) {
       submittedAt: null,
       submittedById: null,
       submittedByName: null,
+      lineApprovedAt: null,
+      lineApprovedById: null,
+      lineApprovedByName: null,
+      cfoApprovedAt: null,
+      cfoApprovedById: null,
+      cfoApprovedByName: null,
       updatedAt: new Date(),
     })
     .where(eq(employeeClaims.id, claimId))
@@ -1033,6 +1045,12 @@ export async function resubmitClaim(
       rejectedById: null,
       rejectedByName: null,
       rejectionReason: null,
+      lineApprovedAt: null,
+      lineApprovedById: null,
+      lineApprovedByName: null,
+      cfoApprovedAt: null,
+      cfoApprovedById: null,
+      cfoApprovedByName: null,
       updatedAt: new Date(),
     })
     .where(eq(employeeClaims.id, claimId))

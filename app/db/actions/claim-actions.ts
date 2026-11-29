@@ -11,6 +11,8 @@ import {
   FINANCE_WRITE_ROLES,
 } from "@/lib/utils/role-gates";
 import * as claims from "../repositories/claims";
+import * as notificationsRepo from "../repositories/notifications";
+import { claimFacts, cannotSign, approversFor, STAGE_LABEL } from "../claimApprovalChain";
 import * as accountsRepo from "../repositories/accounts";
 import {
   advanceRequestSchema,
@@ -322,13 +324,43 @@ export async function updateClaimPg(
 
 export async function approveEmployeeClaimPg(claimId: string) {
   try {
-    const claim = await withAuthorizedTenant(
-      [...CLAIM_APPROVE_ROLES],
-      (tx, { user }) =>
-        claims.approveClaim(tx, claimId, { id: user.id, name: user.name }),
-    );
-    revalidateClaim(claimId, claim?.projectId);
-    return { message: "success" };
+    const out = await withAuthorizedTenant([], async (tx, { user, companyId }) => {
+      const facts = await claimFacts(tx, claimId);
+      if (!facts) throw new Error("Claim not found");
+      const why = await cannotSign(tx, companyId, facts, user);
+      if (why) throw new Error(why);
+      const actor = { id: user.id ? String(user.id) : null, name: user.name || "Approver" };
+      const stage = (await approversFor(tx, companyId, facts)).stage;
+
+      if (stage === "line" || stage === "cfo") {
+        // Steps one and two are recorded; the claim stays submitted.
+        const cols = stage === "line"
+          ? sql`line_approved_at = now(), line_approved_by_id = ${actor.id}, line_approved_by_name = ${actor.name}`
+          : sql`cfo_approved_at = now(), cfo_approved_by_id = ${actor.id}, cfo_approved_by_name = ${actor.name}`;
+        await tx.execute(sql`UPDATE employee_claims SET ${cols}, updated_at = now() WHERE id = ${claimId}::uuid AND status = 'submitted'`);
+        const next = await claimFacts(tx, claimId);
+        const who = await approversFor(tx, companyId, next!);
+        const [c] = (await tx.execute(sql`SELECT claim_number AS n, project_id::text AS p FROM employee_claims WHERE id = ${claimId}::uuid`)) as unknown as Array<{ n: string; p: string | null }>;
+        const to = who.userIds.filter((u) => u !== actor.id);
+        if (to.length) {
+          await notificationsRepo.createMany(tx, to.map((userId) => ({
+            companyId,
+            userId,
+            type: "approval_request" as const,
+            title: `${c.n} needs your approval (${STAGE_LABEL[who.stage]})`,
+            body: `${STAGE_LABEL[stage]} approved by ${actor.name}.`,
+            href: `/dashboard/claims/${claimId}`,
+          })));
+        }
+        return { projectId: c.p, message: `${STAGE_LABEL[stage]} approval recorded — sent on to ${who.label}.` };
+      }
+
+      // The MD's signature is the approval.
+      const claim = await claims.approveClaim(tx, claimId, actor);
+      return { projectId: claim?.projectId ?? null, message: "success" };
+    });
+    revalidateClaim(claimId, out.projectId ?? undefined);
+    return { message: out.message === "success" ? "success" : out.message, success: true };
   } catch (error) {
     return { message: userMessage(error, "Failed to approve claim") };
   }
@@ -345,15 +377,18 @@ export async function rejectEmployeeClaimPg(
   }
 
   try {
-    const claim = await withAuthorizedTenant(
-      [...CLAIM_APPROVE_ROLES],
-      (tx, { user }) =>
-        claims.rejectClaim(tx, claimId, {
-          id: user.id,
-          name: user.name,
-          reason: parsed.data.reason,
-        }),
-    );
+    const claim = await withAuthorizedTenant([], async (tx, { user, companyId }) => {
+      const facts = await claimFacts(tx, claimId);
+      if (!facts) throw new Error("Claim not found");
+      // Whoever may sign the current step may also turn it down.
+      const why = await cannotSign(tx, companyId, facts, user);
+      if (why) throw new Error(why);
+      return claims.rejectClaim(tx, claimId, {
+        id: user.id,
+        name: user.name,
+        reason: parsed.data.reason,
+      });
+    });
     revalidateClaim(claimId, claim?.projectId);
     return { message: "success" };
   } catch (error) {
@@ -1068,4 +1103,89 @@ export async function getClaimPaymentAccountsPg() {
       subType: a.subType,
     }));
   });
+}
+
+
+/** The approval chain for a claim's page: each step, who signed, and whether the viewer may sign now. */
+export async function getClaimApprovalChainPg(claimId: string) {
+  try {
+    return await withAuthorizedTenant([], async (tx, { user, companyId }) => {
+      const f = await claimFacts(tx, claimId);
+      if (!f) return null;
+      const [c] = (await tx.execute(sql`
+        SELECT line_approved_by_name AS line_by, line_approved_at AS line_at,
+               cfo_approved_by_name AS cfo_by, cfo_approved_at AS cfo_at,
+               approved_by_name AS md_by, approved_at AS md_at
+          FROM employee_claims WHERE id = ${claimId}::uuid
+      `)) as unknown as Array<Record<string, unknown>>;
+      const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v ? String(v) : null);
+      const waiting = f.status === "submitted" ? await approversFor(tx, companyId, f) : null;
+      const blocked = f.status === "submitted" ? await cannotSign(tx, companyId, f, user) : null;
+      return {
+        status: f.status,
+        current: waiting?.stage ?? null,
+        waitingFor: waiting?.label ?? null,
+        canSign: f.status === "submitted" && !blocked,
+        blockedBecause: blocked,
+        steps: [
+          { stage: "line", label: STAGE_LABEL.line, by: c.line_by ?? null, at: iso(c.line_at) },
+          { stage: "cfo", label: STAGE_LABEL.cfo, by: c.cfo_by ?? null, at: iso(c.cfo_at) },
+          { stage: "md", label: STAGE_LABEL.md, by: c.md_by ?? null, at: iso(c.md_at) },
+        ],
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
+
+/** Where to pay the claimant: from their employee record, else their party. */
+export async function getClaimPayeePg(claimId: string) {
+  try {
+    return await withAuthorizedTenant([], async (tx) => {
+      const [r] = (await tx.execute(sql`
+        SELECT COALESCE(NULLIF(trim(concat_ws(' ', e.first_name, e.last_name)), ''), p.name) AS name,
+               e.payment_method AS method,
+               COALESCE(e.bank_name, p.bank_name) AS bank,
+               COALESCE(e.bank_account, p.bank_account_number) AS account,
+               COALESCE(e.bank_branch, p.bank_branch) AS branch,
+               e.mpesa_number AS mpesa,
+               COALESCE(e.kra_pin, p.tax_pin) AS kra_pin,
+               p.department AS department
+          FROM employee_claims c
+          LEFT JOIN employees e ON e.id = c.employee_id
+          LEFT JOIN parties p ON p.id = c.party_id
+         WHERE c.id = ${claimId}::uuid
+      `)) as unknown as Array<Record<string, string | null>>;
+      return r ?? null;
+    });
+  } catch {
+    return null;
+  }
+}
+
+
+/** Submitted claims whose CURRENT step this person may sign (the approvals queue). */
+export async function listClaimsAwaitingMePg(claimType: string, limit = 50) {
+  try {
+    return await withAuthorizedTenant([], async (tx, { user, companyId }) => {
+      const ids = (await tx.execute(sql`
+        SELECT id::text AS id FROM employee_claims
+         WHERE status = 'submitted' AND claim_type::text = ${claimType}
+         ORDER BY submitted_at NULLS LAST LIMIT 300
+      `)) as unknown as Array<{ id: string }>;
+      const mine: Array<{ id: string; stage: string }> = [];
+      for (const { id } of ids) {
+        const f = await claimFacts(tx, id);
+        if (f && !(await cannotSign(tx, companyId, f, user))) {
+          mine.push({ id, stage: STAGE_LABEL[(await approversFor(tx, companyId, f)).stage] });
+        }
+        if (mine.length >= limit) break;
+      }
+      return mine;
+    });
+  } catch {
+    return [];
+  }
 }

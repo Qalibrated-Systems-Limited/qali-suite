@@ -1079,6 +1079,13 @@
       "when": 1795976203131,
       "tag": "20261129T181643_each_fiscal_period_carries_its_exchange_rates",
       "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1795981526735,
+      "tag": "20261129T194526_claims_pass_line_manager_cfo_and_md",
+      "breakpoints": true
     }
   ]
 }

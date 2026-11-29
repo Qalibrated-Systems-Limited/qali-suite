@@ -52,8 +52,9 @@ export function ApproveClaimDialog({ claimId, claimNumber, children }) {
   });
 
   useEffect(() => {
-    if (state?.message === "success") {
-      toast.success("Claim approved successfully");
+    if (state?.message === "success" || state?.success) {
+      // Steps one and two say who it went to next; the last step approves it.
+      toast.success(state.message === "success" ? "Claim approved" : state.message);
       setOpen(false);
       router.refresh();
     } else if (state?.message && state.message !== "success") {

@@ -26,7 +26,7 @@ import { listLeaveAwaitingApproval } from "@/app/db/actions/hr-leave-actions";
 import { listLoansAwaitingApproval } from "@/app/db/actions/hr-loan-actions";
 import { listNonconformancesAwaitingAuthorisationPg } from "@/app/db/actions/ncr-actions";
 import { listBillsForPage } from "@/app/db/actions/bill-actions";
-import { listClaimsPg } from "@/app/db/actions/claim-actions";
+import { listClaimsPg, listClaimsAwaitingMePg } from "@/app/db/actions/claim-actions";
 
 const DEFAULT_LIMIT = 50;
 
@@ -100,10 +100,13 @@ async function getPendingClaimsByType(claimType, limit) {
     status: "submitted",
     claimType,
     orderBy: "submittedAt",
-    limit,
+    limit: 300,
   });
+  // Only the claims whose current step (line manager → CFO → MD) this
+  // person signs.
+  const mine = new Map((await listClaimsAwaitingMePg(claimType, limit)).map((m) => [m.id, m.stage]));
 
-  return claims.map((c) => ({
+  return claims.filter((c) => mine.has(String(c._id))).slice(0, limit).map((c) => ({
     _id: c._id,
     ref: c.claimNumber,
     title: c.employee?.name || c.submittedBy?.name || "—",
@@ -111,7 +114,7 @@ async function getPendingClaimsByType(claimType, limit) {
     submittedAt: c.submittedAt || c.createdAt,
     submittedBy: c.submittedBy?.name || "—",
     href: `/dashboard/claims/${c._id}`,
-    meta: claimType === "advance_request" ? c.advanceDetails?.advanceType : null,
+    meta: [mine.get(String(c._id)) ? `${mine.get(String(c._id))} step` : null, claimType === "advance_request" ? c.advanceDetails?.advanceType : null].filter(Boolean).join(" · ") || null,
   }));
 }
 
