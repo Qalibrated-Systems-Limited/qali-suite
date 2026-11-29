@@ -226,6 +226,7 @@ export const getNavigationGroups = (user) => {
     // nested, collapsible sub-group rather than being flattened into Finance's
     // flat module list. `nested` tells the department renderer to preserve it.
     nested: true,
+    order: 50,
     defaultOpen: false,
     hidden: !canSeeInventoryNav(user?.role),
     items: [
@@ -392,9 +393,13 @@ export const getNavigationGroups = (user) => {
   // ============================================
   {
     type: "group",
-    label: "Purchases",
+    // A sub-module of Finance (departments-config): suppliers, orders,
+    // receipts, bills and payments are one money process.
+    label: "Procurement",
     icon: ShoppingCart,
     id: "purchases",
+    nested: true,
+    order: 40,
     defaultOpen: false,
     hidden: !canSeePurchasesNav(user?.role) || !hasMod("purchases"),
     items: [
@@ -473,6 +478,8 @@ export const getNavigationGroups = (user) => {
     label: "Expenses",
     icon: Wallet,
     id: "expenses",
+    nested: true,
+    order: 30,
     defaultOpen: false,
     items: [
       // "My expenses & advances" lives under Shared Services with the rest of
@@ -610,68 +617,90 @@ export const getNavigationGroups = (user) => {
         icon: Workflow,
         label: "Processes",
         id: "finance-processes",
+        order: 0,
         href: "/dashboard/finance/processes",
       },
+      // The ledger and its setup, together — so Finance opens on a few
+      // headings rather than a screen of links.
       {
-        icon: Briefcase, // or Building2 or Users
-        label: "Parties",
-        id: "parties",
-        href: "/dashboard/parties",
-        hidden: !canSeeFinanceNav(user?.role),
-      },
-      {
+        type: "group",
+        id: "finance-accounting",
+        label: "Accounting",
         icon: BookOpen,
-        label: "Chart of Accounts",
-        id: "accounts",
-        href: "/dashboard/accounts",
-        hidden: !canSeeFinanceNav(user?.role),
+        order: 10,
+        items: [
+          {
+            icon: BookOpen,
+            label: "Chart of Accounts",
+            id: "accounts",
+            href: "/dashboard/accounts",
+            hidden: !canSeeFinanceNav(user?.role),
+          },
+          {
+            icon: FileSpreadsheet,
+            label: "Journal Entries",
+            id: "journal",
+            href: "/dashboard/journal",
+            hidden: !canSeeFinanceNav(user?.role),
+          },
+          {
+            icon: Calendar,
+            label: "Fiscal Periods",
+            id: "fiscal-periods",
+            href: "/dashboard/settings/fiscal-periods",
+            hidden: !canSeeFinanceNav(user?.role),
+          },
+          {
+            icon: Briefcase, // or Building2 or Users
+            label: "Parties",
+            id: "parties",
+            href: "/dashboard/parties",
+            hidden: !canSeeFinanceNav(user?.role),
+          },
+          {
+            icon: Package,
+            label: "Fixed Assets",
+            id: "assets",
+            href: "/dashboard/assets",
+            hidden: !canSeeFinanceNav(user?.role) || !hasMod("assets"),
+          },
+          {
+            icon: Award,
+            label: "Commissions",
+            id: "commissions",
+            href: "/dashboard/commissions",
+            hidden: !canSeeFinanceNav(user?.role),
+          },
+        ],
       },
       {
-        icon: FileSpreadsheet,
-        label: "Journal Entries",
-        id: "journal",
-        href: "/dashboard/journal",
-        hidden: !canSeeFinanceNav(user?.role),
-      },
-      {
+        type: "group",
+        id: "finance-banking",
+        label: "Banking & Cash",
         icon: ArrowLeftRight,
-        label: "Bank Feed",
-        id: "bank-feed",
-        href: "/dashboard/banking",
-        hidden: !canSeeFinanceNav(user?.role),
-      },
-      {
-        icon: Wallet,
-        label: "Petty Cash",
-        id: "petty-cash",
-        href: "/dashboard/petty-cash",
-        hidden: !canSeeFinanceNav(user?.role),
-      },
-      {
-        icon: Package,
-        label: "Fixed Assets",
-        id: "assets",
-        href: "/dashboard/assets",
-        hidden: !canSeeFinanceNav(user?.role) || !hasMod("assets"),
-      },
-      {
-        icon: Calendar,
-        label: "Fiscal Periods",
-        id: "fiscal-periods",
-        href: "/dashboard/settings/fiscal-periods",
-        hidden: !canSeeFinanceNav(user?.role),
-      },
-      {
-        icon: Award,
-        label: "Commissions",
-        id: "commissions",
-        href: "/dashboard/commissions",
-        hidden: !canSeeFinanceNav(user?.role),
+        order: 20,
+        items: [
+          {
+            icon: ArrowLeftRight,
+            label: "Bank Feed",
+            id: "bank-feed",
+            href: "/dashboard/banking",
+            hidden: !canSeeFinanceNav(user?.role),
+          },
+          {
+            icon: Wallet,
+            label: "Petty Cash",
+            id: "petty-cash",
+            href: "/dashboard/petty-cash",
+            hidden: !canSeeFinanceNav(user?.role),
+          },
+        ],
       },
       {
         icon: Settings,
         label: "Finance Settings",
         id: "finance-settings",
+        order: 99,
         href: "/dashboard/accounts/settings",
         hidden: !can(user, "finance.write"),
       },
@@ -686,6 +715,8 @@ export const getNavigationGroups = (user) => {
     label: "Taxes",
     icon: FileText,
     id: "tax",
+    nested: true,
+    order: 60,
     defaultOpen: false,
     hidden: !canSeeTaxNav(user?.role) || !hasMod("tax"),
     items: [
@@ -732,6 +763,8 @@ export const getNavigationGroups = (user) => {
     label: "Reports",
     icon: BarChart3,
     id: "reports",
+    nested: true,
+    order: 70,
     defaultOpen: false,
     hidden: !canSeeReportsNav(user?.role) && reportModulesFor(user?.role).length === 0,
     items: [
@@ -1386,10 +1419,17 @@ export const SidebarContentGrouped = ({ onItemClick, user, collapsed }) => {
               // a group flagged `nested` (Inventory under Finance) is kept whole
               // as its own collapsible sub-group so stock reads as one thing.
               const modules = members.flatMap((g) => {
-                if (g.type === "single") return [asItem(g)];
+                if (g.type === "single") return [{ ...asItem(g), order: g.order }];
+                const hideAll = Boolean(g.hidden);
                 const items = (g.items || []).map((it) => ({
                   ...it,
-                  hidden: Boolean(g.hidden) || Boolean(it.hidden),
+                  order: it.order ?? g.order,
+                  hidden: hideAll || Boolean(it.hidden),
+                  // A sub-group inside this group: its leaves are hidden with
+                  // the group, or the role would see them through it.
+                  ...(it.type === "group"
+                    ? { items: (it.items || []).map((x) => ({ ...x, hidden: hideAll || Boolean(it.hidden) || Boolean(x.hidden) })) }
+                    : {}),
                 }));
                 if (g.nested) {
                   return [
@@ -1399,12 +1439,13 @@ export const SidebarContentGrouped = ({ onItemClick, user, collapsed }) => {
                       label: g.label,
                       icon: g.icon,
                       defaultOpen: g.defaultOpen ?? false,
+                      order: g.order,
                       items,
                     },
                   ];
                 }
                 return items;
-              });
+              }).sort((x, y) => (x.order ?? 50) - (y.order ?? 50));
               // No per-department dashboard: there is one overall dashboard
               // (the logo and the dashboard link both go to /dashboard). A
               // department group opens straight to its modules.

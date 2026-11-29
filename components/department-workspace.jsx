@@ -121,7 +121,10 @@ export default function DepartmentWorkspace({ user, slug, kpis = [] }) {
           links: [{ label: entry.label, href: entry.href, icon: entry.icon }],
         };
       }
-      const links = (entry.items || []).filter((i) => !i.hidden);
+      // Sub-groups (Finance's Accounting, Banking & Cash) list their leaves.
+      const links = (entry.items || [])
+        .flatMap((i) => (i.type === "group" ? (i.hidden ? [] : i.items || []) : [i]))
+        .filter((i) => !i.hidden && i.href);
       if (links.length === 0) return null;
       return { id: entry.id, label: entry.label, icon: entry.icon, links };
     })

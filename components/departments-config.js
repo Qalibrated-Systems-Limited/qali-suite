@@ -25,11 +25,13 @@ export const DEPARTMENTS = [
   // group opens straight to its modules, and /dashboard/departments/<slug>
   // redirects to the overall dashboard.
   { slug: "projects", label: "Projects", icon: FolderKanban, blurb: "Project control — bills, budgets, certificates and cost." },
-  { slug: "finance", label: "Finance", icon: DollarSign, blurb: "The books — ledger, banking, tax, expenses, stock and the financial reports." },
+  { slug: "finance", label: "Finance", icon: DollarSign, blurb: "The books — ledger, banking, procurement, expenses, stock, tax and the financial reports." },
   { slug: "technical", label: "Technical", icon: FlaskConical, blurb: "Calibration and inspection to ISO/IEC 17025 and 17020." },
   { slug: "business-dev", label: "Business Dev & Sales", icon: Briefcase, blurb: "The pipeline — leads, quotes, orders, bids and the shop." },
   { slug: "ict-quality", label: "ICT, Quality & Compliance", icon: ShieldCheck, blurb: "Quality, compliance, HSE, the service desk and integrations." },
-  { slug: "procurement", label: "Procurement", icon: Activity, blurb: "Procurement, the fleet and the task spine." },
+  // Procurement itself is a sub-module of Finance now; what is left here is
+  // operations — the fleet.
+  { slug: "procurement", label: "Operations", icon: Activity, blurb: "The fleet and day-to-day operations." },
   { slug: "hr-admin", label: "Human Resources", icon: Users, blurb: "People, payroll, leave, attendance and exits." },
 ];
 
@@ -46,7 +48,7 @@ const DEPARTMENT_OF = {
   quality: "ict-quality",
   "it-service": "ict-quality",
   inventory: "finance",
-  purchases: "procurement",
+  purchases: "finance",
   operations: "procurement",
   hr: "hr-admin",
 };
