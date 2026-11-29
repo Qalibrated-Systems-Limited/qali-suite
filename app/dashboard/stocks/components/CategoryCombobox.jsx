@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Check, ChevronsUpDown, Plus, Loader2 } from "lucide-react";
+import { Check, ChevronsUpDown, ChevronRight, ChevronLeft, Plus, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -46,8 +46,39 @@ export function CategoryCombobox({
   const [creating, setCreating] = React.useState(false);
   const [createError, setCreateError] = React.useState("");
 
+  // Parent first: the list opens on the top-level categories; one with
+  // sub-categories opens to them. Typing searches everything, once each,
+  // labelled with its parent so two "Spares" can be told apart.
+  const [browse, setBrowse] = React.useState(null);
+  const unique = React.useMemo(() => {
+    const seen = new Set();
+    return categories.filter((c) => c?._id && !seen.has(c._id) && seen.add(c._id));
+  }, [categories]);
+  const byId = React.useMemo(() => new Map(unique.map((c) => [c._id, c])), [unique]);
+  const childrenOf = React.useMemo(() => {
+    const m = new Map();
+    for (const c of unique) {
+      const p = c.parent && byId.has(c.parent) ? c.parent : null;
+      if (!m.has(p)) m.set(p, []);
+      m.get(p).push(c);
+    }
+    for (const list of m.values()) list.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+
+    return m;
+  }, [unique, byId]);
+  // Some callers pass names that already carry the path ("A > B").
+  const leaf = (c) => String(c?.name ?? "").split(" > ").pop();
+  const pathOf = (c) => {
+    const names = [];
+    for (let p = c.parent && byId.get(c.parent); p && names.length < 6; p = p.parent && byId.get(p.parent)) names.unshift(leaf(p));
+    return names.join(" › ");
+  };
+  const browsing = browse ? byId.get(browse) : null;
+  const searching = search.trim().length > 0;
+  const listed = searching ? unique : childrenOf.get(browse) ?? [];
+
   // Find selected category name
-  const selectedCategory = categories.find((cat) => cat._id === value);
+  const selectedCategory = byId.get(value);
 
   // Handle selection
   const handleSelect = (categoryId) => {
@@ -61,7 +92,7 @@ export function CategoryCombobox({
   const typed = search.trim();
   // Case-insensitively, because "Tools" and "tools" are the same category to
   // the person typing, and offering to create the second one is a trap.
-  const exists = categories.some(
+  const exists = unique.some(
     (cat) => cat.name?.trim().toLowerCase() === typed.toLowerCase(),
   );
   const canOffer = Boolean(onCreate) && typed.length >= 2 && !exists;
@@ -101,6 +132,7 @@ export function CategoryCombobox({
           if (!next) {
             setSearch("");
             setCreateError("");
+            setBrowse(null);
           }
         }}
       >
@@ -118,7 +150,18 @@ export function CategoryCombobox({
               error && "border-red-500 focus:ring-red-500"
             )}
           >
-            {selectedCategory?.name || placeholder}
+            <span className="truncate">
+              {selectedCategory ? (
+                <>
+                  {pathOf(selectedCategory) && (
+                    <span className="text-muted-foreground">{pathOf(selectedCategory)} › </span>
+                  )}
+                  {leaf(selectedCategory)}
+                </>
+              ) : (
+                placeholder
+              )}
+            </span>
             <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
           </Button>
         </PopoverTrigger>
@@ -149,24 +192,48 @@ export function CategoryCombobox({
                   ? "No match — type a name to create one."
                   : "No categories found."}
               </CommandEmpty>
-              <CommandGroup>
-                {categories.map((category) => (
-                  <CommandItem
-                    key={category._id}
-                    // Use name for search filtering, _id for value
-                    value={category.name}
-                    onSelect={() => handleSelect(category._id)}
-                  >
-                    <Check
-                      className={cn(
-                        "mr-2 h-4 w-4",
-                        value === category._id ? "opacity-100" : "opacity-0"
-                      )}
-                    />
-                    {/* Show indent for nested categories */}
-                    {"─".repeat(category.level || 0)} {category.name}
+              {!searching && browsing && (
+                <CommandGroup>
+                  <CommandItem value="__back" onSelect={() => setBrowse(browsing.parent && byId.has(browsing.parent) ? browsing.parent : null)}>
+                    <ChevronLeft className="mr-2 h-4 w-4" />
+                    {pathOf(browsing) ? `Back to ${pathOf(browsing).split(" › ").pop()}` : "All categories"}
                   </CommandItem>
-                ))}
+                  <CommandItem value={`__self ${browsing._id}`} onSelect={() => handleSelect(browsing._id)}>
+                    <Check className={cn("mr-2 h-4 w-4", value === browsing._id ? "opacity-100" : "opacity-0")} />
+                    <span className="font-medium">All of {leaf(browsing)}</span>
+                  </CommandItem>
+                </CommandGroup>
+              )}
+              <CommandGroup heading={searching ? undefined : browsing ? leaf(browsing) : "Categories"}>
+                {listed.map((category) => {
+                  const kids = childrenOf.get(category._id)?.length ?? 0;
+                  const path = searching ? pathOf(category) : "";
+                  return (
+                    <CommandItem
+                      key={category._id}
+                      // Name and parent path for search; _id for the value.
+                      value={`${category.name} ${path} ${category._id}`}
+                      onSelect={() => (!searching && kids ? setBrowse(category._id) : handleSelect(category._id))}
+                    >
+                      <Check
+                        className={cn(
+                          "mr-2 h-4 w-4 shrink-0",
+                          value === category._id ? "opacity-100" : "opacity-0"
+                        )}
+                      />
+                      <span className="truncate">
+                        {path && <span className="text-muted-foreground">{path} › </span>}
+                        {leaf(category)}
+                      </span>
+                      {!searching && kids > 0 && (
+                        <span className="ml-auto flex items-center gap-1 pl-2 text-xs text-muted-foreground">
+                          {kids}
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </span>
+                      )}
+                    </CommandItem>
+                  );
+                })}
               </CommandGroup>
 
               {canOffer && (

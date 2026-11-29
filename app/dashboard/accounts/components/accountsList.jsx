@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, Fragment } from "react";
+import { useMemo, useState, Fragment } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -12,6 +12,8 @@ import {
   PowerOff,
   RefreshCw,
   MoreVertical,
+  Search,
+  Layers,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -63,8 +65,62 @@ const ACCOUNT_TYPE_COLORS = {
     "bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400",
 };
 
+const TYPE_ORDER = ["asset", "liability", "equity", "revenue", "expense"];
+const CARD_TONE = {
+  all: "text-foreground",
+  asset: "text-blue-600 dark:text-blue-400",
+  liability: "text-red-600 dark:text-red-400",
+  equity: "text-purple-600 dark:text-purple-400",
+  revenue: "text-green-600 dark:text-green-400",
+  expense: "text-orange-600 dark:text-orange-400",
+};
+
+function flatten(nodes) {
+  const out = [];
+  const walk = (n) => {
+    out.push(n);
+    (n.children || []).forEach(walk);
+  };
+  nodes.forEach(walk);
+  return out;
+}
+
+/** The tree pruned to accounts matching `q`, keeping each match's parents. */
+function prune(nodes, q) {
+  if (!q) return nodes;
+  const hit = (n) => n.accountCode.toLowerCase().includes(q) || n.accountName.toLowerCase().includes(q);
+  const keep = [];
+  for (const n of nodes) {
+    const kids = prune(n.children || [], q);
+    if (hit(n) || kids.length) keep.push({ ...n, children: hit(n) ? n.children : kids });
+  }
+  return keep;
+}
+
 export default function AccountsListClient({ accountsGrouped }) {
   const router = useRouter();
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+
+  const counts = useMemo(() => {
+    const c = { all: { n: 0, postable: 0 } };
+    for (const t of TYPE_ORDER) {
+      const flat = flatten(accountsGrouped[t] || []);
+      c[t] = { n: flat.length, postable: flat.filter((a) => a.canPost).length };
+      c.all.n += c[t].n;
+      c.all.postable += c[t].postable;
+    }
+    return c;
+  }, [accountsGrouped]);
+
+  const shown = useMemo(
+    () =>
+      TYPE_ORDER.filter((t) => typeFilter === "all" || t === typeFilter)
+        .map((t) => [t, prune(accountsGrouped[t] || [], q)])
+        .filter(([t, list]) => list.length || (!q && typeFilter === t)),
+    [accountsGrouped, typeFilter, q],
+  );
   const [expandedAccounts, setExpandedAccounts] = useState(new Set());
   const [pendingActions, setPendingActions] = useState(new Set());
 
@@ -137,7 +193,8 @@ export default function AccountsListClient({ accountsGrouped }) {
   // Render account row
   const renderAccountRow = (account, level = 0) => {
     const hasChildren = account.children && account.children.length > 0;
-    const isExpanded = expandedAccounts.has(account._id);
+    // While searching, every branch that leads to a match is open.
+    const isExpanded = Boolean(q) || expandedAccounts.has(account._id);
     const isPending = pendingActions.has(account._id);
 
     return (
@@ -299,13 +356,57 @@ export default function AccountsListClient({ accountsGrouped }) {
 
   return (
     <div className="space-y-4">
+      {/* Type cards: click one to show only that type; click again for all. */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        {["all", ...TYPE_ORDER].map((t) => {
+          const on = typeFilter === t;
+          return (
+            <button
+              key={t}
+              type="button"
+              aria-pressed={on}
+              onClick={() => setTypeFilter(on && t !== "all" ? "all" : t)}
+              className={`rounded-lg border p-3 text-left transition hover:border-primary/50 hover:bg-muted/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                on ? "border-primary bg-primary/5 ring-1 ring-primary/30" : "border-border bg-card"
+              }`}
+            >
+              <span className="flex items-center justify-between text-xs font-medium text-muted-foreground">
+                {t === "all" ? "All accounts" : ACCOUNT_TYPE_LABELS[t]}
+                {t === "all" && <Layers className="h-3.5 w-3.5" />}
+              </span>
+              <span className={`mt-1 block text-2xl font-bold tabular-nums ${CARD_TONE[t]}`}>{counts[t]?.n ?? 0}</span>
+              <span className="text-[11px] text-muted-foreground">{counts[t]?.postable ?? 0} postable</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search by code or name…"
+          aria-label="Search accounts"
+          className="w-full rounded-md border border-border bg-background py-2 pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/40"
+        />
+      </div>
+
+      {shown.length === 0 && (
+        <p className="rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+          No accounts match “{query}”.
+        </p>
+      )}
+
       {/* Account Types Accordion */}
       <Accordion
+        key={`${typeFilter}|${q ? "q" : ""}`}
         type="multiple"
-        defaultValue={["asset", "liability", "revenue"]}
+        defaultValue={typeFilter === "all" && !q ? ["asset", "liability", "revenue"] : TYPE_ORDER}
         className="space-y-4"
       >
-        {Object.entries(accountsGrouped).map(([type, accounts]) => (
+        {shown.map(([type, accounts]) => (
           <AccordionItem key={type} value={type} className="border rounded-lg">
             <AccordionTrigger className="px-4 hover:bg-muted/50">
               <div className="flex items-center gap-3">
@@ -313,7 +414,7 @@ export default function AccountsListClient({ accountsGrouped }) {
                   {ACCOUNT_TYPE_LABELS[type]}
                 </Badge>
                 <span className="text-sm text-muted-foreground">
-                  {accounts.length} accounts
+                  {flatten(accounts).length} accounts
                 </span>
               </div>
             </AccordionTrigger>

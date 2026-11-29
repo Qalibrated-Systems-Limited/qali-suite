@@ -36,6 +36,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { InfoIcon, Check, ChevronsUpDown } from "lucide-react";
 import { cn, accountSubTypeOptions } from "@/lib/utils";
+import { rangeKeyFor, seriesOf } from "@/lib/coa-series";
 
 const ACCOUNT_TYPES = [
   { value: "asset", label: "Asset" },
@@ -63,11 +64,8 @@ const SYSTEM_ACCOUNTS = [
   { value: "employee_payables", label: "Employee Payables" },
 ];
 
-// Expense subtypes that live in the 5xxx (cost-of-sales) range — must
-// match DIRECT_COST_SUBTYPES in lib/coa-codes.js.
-const DIRECT_COST_SUBTYPES = ["cogs", "direct_cost", "adjustment", "inventory_adjustment"];
 
-export default function AccountForm({ account = null, headerAccounts = [], nextCodes = {} }) {
+export default function AccountForm({ account = null, headerAccounts = [], nextCodes = {}, series = "standard" }) {
   const router = useRouter();
   const isEdit = !!account;
 
@@ -88,10 +86,7 @@ export default function AccountForm({ account = null, headerAccounts = [], nextC
 
   useEffect(() => {
     if (isEdit || codeTouched || !typeValue) return;
-    const key =
-      typeValue === "expense" && DIRECT_COST_SUBTYPES.includes(subTypeValue)
-        ? "direct_cost"
-        : typeValue;
+    const key = rangeKeyFor(series, typeValue, subTypeValue);
     const suggestion = nextCodes[key];
     if (suggestion) setCodeValue(suggestion);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -100,6 +95,10 @@ export default function AccountForm({ account = null, headerAccounts = [], nextC
   // Use different action based on mode
   const action = isEdit ? updateAccount.bind(null, account._id) : createAccount;
   const [state, formAction, isPending] = useActionState(action, {});
+  // The actions return `fieldErrors` and a plain `error`; this form was
+  // written for `errors`, so a refusal (code already used, wrong block)
+  // used to show nothing at all.
+  const errs = state.errors ?? state.fieldErrors ?? {};
 
   // Handle success
   useEffect(() => {
@@ -119,9 +118,9 @@ export default function AccountForm({ account = null, headerAccounts = [], nextC
   return (
     <form action={formAction} className="space-y-6">
       {/* General Error */}
-      {state.errors?._form && (
+      {(errs?._form || (state.error && state.error !== "Validation failed")) && (
         <Alert variant="destructive">
-          <AlertDescription>{state.errors._form[0]}</AlertDescription>
+          <AlertDescription>{errs?._form?.[0] ?? state.error}</AlertDescription>
         </Alert>
       )}
 
@@ -148,8 +147,11 @@ export default function AccountForm({ account = null, headerAccounts = [], nextC
               <Label htmlFor="accountType">
                 Account Type <span className="text-destructive">*</span>
               </Label>
+              {/* Submitted through this input: a disabled select (edit mode)
+                  sends nothing, and React's reset after a refused submit
+                  clears Radix's own hidden select. */}
+              <input type="hidden" name="accountType" value={typeValue} />
               <Select
-                name="accountType"
                 value={typeValue}
                 onValueChange={setTypeValue}
                 disabled={isEdit}
@@ -166,9 +168,9 @@ export default function AccountForm({ account = null, headerAccounts = [], nextC
                   ))}
                 </SelectContent>
               </Select>
-              {state.errors?.accountType && (
+              {errs?.accountType && (
                 <p className="text-sm text-destructive">
-                  {state.errors.accountType[0]}
+                  {errs.accountType[0]}
                 </p>
               )}
             </div>
@@ -239,9 +241,9 @@ export default function AccountForm({ account = null, headerAccounts = [], nextC
                 </PopoverContent>
               </Popover>
 
-              {state.errors?.subType && (
+              {errs?.subType && (
                 <p className="text-sm text-destructive">
-                  {state.errors.subType[0]}
+                  {errs.subType[0]}
                 </p>
               )}
               <p className="text-xs text-muted-foreground">
@@ -265,18 +267,17 @@ export default function AccountForm({ account = null, headerAccounts = [], nextC
                   setCodeTouched(true);
                 }}
                 placeholder="Pick a type to auto-suggest"
-                className="font-mono bg-background"
-                disabled={isEdit}
+                className={cn("font-mono", isEdit ? "bg-muted" : "bg-background")}
+                readOnly={isEdit}
                 required
               />
-              {state.errors?.accountCode && (
+              {errs?.accountCode && (
                 <p className="text-sm text-destructive">
-                  {state.errors.accountCode[0]}
+                  {errs.accountCode[0]}
                 </p>
               )}
               <p className="text-xs text-muted-foreground">
-                Suggested from the type (1xxx assets … 4xxx revenue, 5xxx
-                direct costs, 6xxx expenses) — edit freely.
+                {seriesOf(series).label} series: {seriesOf(series).summary}. Suggested from the type — edit freely within its block.
               </p>
             </div>
 
@@ -293,9 +294,9 @@ export default function AccountForm({ account = null, headerAccounts = [], nextC
                 className="bg-background"
                 required
               />
-              {state.errors?.accountName && (
+              {errs?.accountName && (
                 <p className="text-sm text-destructive">
-                  {state.errors.accountName[0]}
+                  {errs.accountName[0]}
                 </p>
               )}
             </div>
@@ -380,9 +381,9 @@ export default function AccountForm({ account = null, headerAccounts = [], nextC
                 </PopoverContent>
               </Popover>
 
-              {state.errors?.parentAccount && (
+              {errs?.parentAccount && (
                 <p className="text-sm text-destructive">
-                  {state.errors.parentAccount[0]}
+                  {errs.parentAccount[0]}
                 </p>
               )}
               <p className="text-xs text-muted-foreground">

@@ -1093,6 +1093,13 @@
       "when": 1795981802731,
       "tag": "20261129T195002_suppliers_are_prequalified_with_their_documents",
       "breakpoints": true
+    },
+    {
+      "idx": 156,
+      "version": "7",
+      "when": 1795982653889,
+      "tag": "20261129T200413_each_company_numbers_its_accounts_in_one_series",
+      "breakpoints": true
     }
   ]
 }

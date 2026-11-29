@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -36,8 +36,10 @@ import {
   ChevronsUpDown,
   Check,
   AlertCircle,
+  ChevronRight,
+  ChevronLeft,
 } from "lucide-react";
-import { quickCreateExpenseAccountPg } from "@/app/db/actions/account-actions";
+import { quickCreateExpenseAccountPg, getAccountParentsPg } from "@/app/db/actions/account-actions";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 
@@ -92,6 +94,13 @@ const SUB_TYPE_LABELS = {
  * - placeholder: string (optional, default "Account...")
  * - className: string (optional, for the trigger button)
  */
+// One fetch per page load for every picker on it; a create refreshes it.
+let parentsPromise = null;
+const loadParents = (fresh = false) => {
+  if (fresh || !parentsPromise) parentsPromise = getAccountParentsPg().catch(() => ({}));
+  return parentsPromise;
+};
+
 export default function ExpenseAccountCombobox({
   value,
   onValueChange,
@@ -110,23 +119,53 @@ export default function ExpenseAccountCombobox({
     subType: "operating_expense",
   });
 
-  const selected = value ? accounts.find((a) => a._id === value) : null;
+  const [parents, setParents] = useState(null);
+  const [parentPick, setParentPick] = useState(null);
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    if (open && !parents) loadParents().then(setParents);
+  }, [open, parents]);
 
-  // Group accounts by subType
+  // Each account once, however the caller assembled the list.
+  const unique = useMemo(() => {
+    const seen = new Set();
+    return (accounts || []).filter((a) => a?._id && !seen.has(a._id) && seen.add(a._id));
+  }, [accounts]);
+
+  const selected = value ? unique.find((a) => a._id === value) : null;
+
+  // Parent first: the list opens on the parent (header) accounts, each with
+  // how many accounts sit under it; choosing one shows its accounts, grouped
+  // by category. Typing searches every account once.
+  const parentGroups = useMemo(() => {
+    const m = new Map();
+    for (const acc of unique) {
+      const p = parents?.[acc._id];
+      const key = p?.id ?? "__none";
+      if (!m.has(key)) m.set(key, { key, code: p?.code ?? "", name: p?.name ?? "Other accounts", accounts: [] });
+      m.get(key).accounts.push(acc);
+    }
+    return [...m.values()].sort((a, b) => (a.key === "__none") - (b.key === "__none") || a.code.localeCompare(b.code));
+  }, [unique, parents]);
+  // With a single parent there is nothing to choose first.
+  const drill = parentGroups.length > 1 && !search.trim();
+  const current = drill ? parentGroups.find((g) => g.key === parentPick) : null;
+  const inView = search.trim() || parentGroups.length <= 1 ? unique : current?.accounts ?? [];
+
+  // Within a parent, accounts grouped by category.
   const grouped = useMemo(() => {
     const groups = {};
-    for (const acc of accounts) {
+    for (const acc of inView) {
       const label = SUB_TYPE_LABELS[acc.subType] || "General";
       if (!groups[label]) groups[label] = [];
       groups[label].push(acc);
     }
-    // Sort group names, but put "General" last
     return Object.entries(groups).sort(([a], [b]) => {
       if (a === "General") return 1;
       if (b === "General") return -1;
       return a.localeCompare(b);
     });
-  }, [accounts]);
+  }, [inView]);
 
   async function handleCreate(e) {
     e.preventDefault();
@@ -140,6 +179,7 @@ export default function ExpenseAccountCombobox({
       const acc = result.account;
       onValueChange(acc._id, acc.accountCode, acc.accountName);
       onAccountCreated?.(acc);
+      loadParents(true).then(setParents);
       setDialogOpen(false);
       setFormValues({ accountCode: "", accountName: "", subType: "operating_expense" });
       toast.success(`Account ${acc.accountCode} created`);
@@ -171,7 +211,16 @@ export default function ExpenseAccountCombobox({
 
   return (
     <>
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover
+        open={open}
+        onOpenChange={(o) => {
+          setOpen(o);
+          if (!o) {
+            setSearch("");
+            setParentPick(null);
+          }
+        }}
+      >
         <PopoverTrigger asChild>
           <Button
             variant="outline"
@@ -197,7 +246,7 @@ export default function ExpenseAccountCombobox({
         </PopoverTrigger>
         <PopoverContent className="w-75 p-0" align="start">
           <Command>
-            <CommandInput placeholder="Search accounts..." />
+            <CommandInput placeholder="Search accounts..." value={search} onValueChange={setSearch} />
             <CommandList>
               <CommandEmpty>
                 <div className="py-2 text-center space-y-2">
@@ -207,24 +256,54 @@ export default function ExpenseAccountCombobox({
                   {createButton}
                 </div>
               </CommandEmpty>
-              {grouped.map(([groupLabel, groupAccounts]) => (
+              {drill && !current && (
+                <CommandGroup heading="Choose a parent account">
+                  {parentGroups.map((g) => (
+                    <CommandItem key={g.key} value={`parent ${g.code} ${g.name}`} onSelect={() => setParentPick(g.key)}>
+                      <span className="truncate font-medium">{g.name}</span>
+                      <span className="ml-auto flex items-center gap-1 pl-2 font-mono text-xs text-muted-foreground">
+                        {g.code ? `${g.code} · ` : ""}{g.accounts.length}
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              )}
+              {drill && current && (
+                <CommandGroup>
+                  <CommandItem value="__back" onSelect={() => setParentPick(null)}>
+                    <ChevronLeft className="mr-2 h-4 w-4" />
+                    <span className="truncate">All parent accounts</span>
+                    <span className="ml-auto pl-2 text-xs text-muted-foreground">{current.name}</span>
+                  </CommandItem>
+                </CommandGroup>
+              )}
+              {(!drill || current) &&
+                grouped.map(([groupLabel, groupAccounts]) => (
                 <CommandGroup key={groupLabel} heading={groupLabel}>
                   {groupAccounts.map((acc) => (
                     <CommandItem
                       key={acc._id}
-                      value={`${acc.accountCode} ${acc.accountName}`}
+                      value={`${acc.accountCode} ${acc.accountName} ${acc._id}`}
                       onSelect={() => {
                         onValueChange(acc._id, acc.accountCode, acc.accountName);
                         setOpen(false);
+                        setSearch("");
+                        setParentPick(null);
                       }}
                     >
                       <Check
                         className={cn(
-                          "mr-2 h-4 w-4",
+                          "mr-2 h-4 w-4 shrink-0",
                           value === acc._id ? "opacity-100" : "opacity-0",
                         )}
                       />
-                      <span className="truncate">{acc.accountName}</span>
+                      <span className="truncate">
+                        {acc.accountName}
+                        {search.trim() && parents?.[acc._id] && (
+                          <span className="ml-1.5 text-xs text-muted-foreground">in {parents[acc._id].name}</span>
+                        )}
+                      </span>
                       <span className="ml-auto font-mono text-xs text-muted-foreground pl-2">
                         {acc.accountCode}
                       </span>
@@ -277,8 +356,8 @@ export default function ExpenseAccountCombobox({
                 key={`code-${formValues.accountCode}`}
               />
               <p className="text-xs text-muted-foreground">
-                Leave blank to auto-assign the next free code (5xxx direct
-                costs/COGS, 6xxx operating expenses)
+                Leave blank to auto-assign the next free code in the right
+                block for the category
               </p>
             </div>
 

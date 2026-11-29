@@ -32,7 +32,140 @@ export interface CreateAccountInput {
  */
 const canPostFor = (subType?: string | null) => subType !== "header";
 
+/**
+ * Why this code or name cannot be used, or null. One code and one name per
+ * account in a company — ignoring case and spacing for the name, because
+ * "Fuel" and "fuel " are the same line on a report.
+ */
+export async function duplicateProblem(
+  tx: Tx,
+  input: { accountCode?: string | null; accountName?: string | null },
+  exceptId: string | null = null,
+): Promise<string | null> {
+  if (input.accountCode) {
+    const [hit] = (await tx.execute(sql`
+      SELECT account_code, account_name FROM accounts
+       WHERE account_code = ${input.accountCode.trim().toUpperCase()}
+         AND (${exceptId}::uuid IS NULL OR id <> ${exceptId}::uuid)
+       LIMIT 1
+    `)) as unknown as Array<{ account_code: string; account_name: string }>;
+    if (hit) return `Code ${hit.account_code} is already used by "${hit.account_name}". Pick another code.`;
+  }
+  if (input.accountName) {
+    const [hit] = (await tx.execute(sql`
+      SELECT account_code, account_name FROM accounts
+       WHERE is_active
+         AND lower(btrim(account_name)) = lower(btrim(${input.accountName}))
+         AND (${exceptId}::uuid IS NULL OR id <> ${exceptId}::uuid)
+       LIMIT 1
+    `)) as unknown as Array<{ account_code: string; account_name: string }>;
+    if (hit) return `"${hit.account_name}" already exists as ${hit.account_code}. Use that account instead of adding it again.`;
+  }
+  return null;
+}
+
+/** The company's code series (lib/coa-series.js). */
+export async function getCodeSeries(tx: Tx, companyId: string): Promise<string> {
+  const [row] = (await tx.execute(sql`
+    SELECT account_code_series FROM company_settings WHERE company_id = ${companyId}::uuid
+  `)) as unknown as Array<{ account_code_series: string }>;
+  return row?.account_code_series ?? "standard";
+}
+
+/** Rewrites every account's ltree path and level from its parent links. */
+export async function repairPaths(tx: Tx, companyId: string) {
+  await tx.execute(sql`
+    WITH RECURSIVE tree AS (
+      SELECT id, account_code::ltree AS new_path, 0 AS new_level
+        FROM accounts
+       WHERE company_id = ${companyId}::uuid AND parent_id IS NULL
+      UNION ALL
+      SELECT c.id, t.new_path || c.account_code::ltree, t.new_level + 1
+        FROM accounts c
+        JOIN tree t ON c.parent_id = t.id
+       WHERE c.company_id = ${companyId}::uuid AND t.new_level < 20
+    )
+    UPDATE accounts a
+       SET path = t.new_path, level = t.new_level
+      FROM tree t
+     WHERE a.id = t.id
+       AND (a.path IS DISTINCT FROM t.new_path OR a.level IS DISTINCT FROM t.new_level)
+  `);
+}
+
+/**
+ * Moves the whole chart to another series and records it as the company's.
+ *
+ * Codes are labels: journal lines point at account ids and keep the code they
+ * were posted under (account_code_at_posting), so the ledger is untouched.
+ * All or nothing — a code that cannot move, or two that would land on the
+ * same number, stops it with the list.
+ */
+export async function renumberChart(
+  tx: Tx,
+  companyId: string,
+  toSeries: string,
+  translate: (code: string, type: string, subType: string | null, from: string, to: string) => string | null,
+) {
+  const fromSeries = await getCodeSeries(tx, companyId);
+  const rows = (await tx.execute(sql`
+    SELECT id, account_code, account_name, account_type::text AS account_type, sub_type
+      FROM accounts WHERE company_id = ${companyId}::uuid
+  `)) as unknown as Array<{ id: string; account_code: string; account_name: string; account_type: string; sub_type: string | null }>;
+
+  const moves: Array<{ id: string; from: string; to: string }> = [];
+  const stuck: string[] = [];
+  for (const r of rows) {
+    if (fromSeries === toSeries) break;
+    const to = translate(r.account_code, r.account_type, r.sub_type, fromSeries, toSeries);
+    if (to === null) stuck.push(`${r.account_code} ${r.account_name}`);
+    else moves.push({ id: r.id, from: r.account_code, to });
+  }
+  if (stuck.length) {
+    throw new Error(
+      `These codes are outside the ${fromSeries === "standard" ? "standard" : "cost code"} blocks and cannot be moved: ${stuck.slice(0, 8).join(", ")}${stuck.length > 8 ? "…" : ""}. Give them a code in the right block first.`,
+    );
+  }
+  const seen = new Map<string, string>();
+  for (const m of moves) {
+    const prior = seen.get(m.to);
+    if (prior) throw new Error(`${prior} and ${m.from} would both become ${m.to}. Change one of them first.`);
+    seen.set(m.to, m.from);
+  }
+
+  // Two steps so a code moving onto one that is moving away never collides.
+  for (const m of moves) {
+    await tx.execute(sql`UPDATE accounts SET account_code = ${"~" + m.to}, updated_at = now() WHERE id = ${m.id}::uuid`);
+  }
+  await tx.execute(sql`
+    UPDATE accounts SET account_code = substr(account_code, 2)
+     WHERE company_id = ${companyId}::uuid AND account_code LIKE '~%'
+  `);
+  await tx.execute(sql`
+    INSERT INTO company_settings (company_id, account_code_series)
+    VALUES (${companyId}::uuid, ${toSeries})
+    ON CONFLICT (company_id) DO UPDATE SET account_code_series = EXCLUDED.account_code_series
+  `);
+  await repairPaths(tx, companyId);
+  return { from: fromSeries, to: toSeries, moved: moves.filter((m) => m.from !== m.to).length };
+}
+
+/** The chart as flat rows, parents by code — what export writes and import reads. */
+export async function chartRows(tx: Tx) {
+  return (await tx.execute(sql`
+    SELECT a.account_code, a.account_name, a.account_type::text AS account_type,
+           COALESCE(a.sub_type, '') AS sub_type, COALESCE(p.account_code, '') AS parent_code,
+           a.can_post, a.is_active, COALESCE(a.system_account, '') AS system_account,
+           COALESCE(a.description, '') AS description
+      FROM accounts a
+      LEFT JOIN accounts p ON p.id = a.parent_id
+     ORDER BY a.account_code
+  `)) as unknown as Array<Record<string, unknown>>;
+}
+
 export async function createAccount(tx: Tx, input: CreateAccountInput) {
+  const dup = await duplicateProblem(tx, input);
+  if (dup) throw new Error(dup);
   if (input.parentId) {
     const [parent] = await tx
       .select()
@@ -455,6 +588,16 @@ export async function updateAccount(
   const [existing] = await tx.select().from(accounts).where(eq(accounts.id, accountId));
   if (!existing) throw new Error("Account not found");
 
+  const dup = await duplicateProblem(
+    tx,
+    {
+      accountCode: input.accountCode && input.accountCode.toUpperCase() !== existing.accountCode ? input.accountCode : null,
+      accountName: input.accountName && input.accountName.trim().toLowerCase() !== existing.accountName.trim().toLowerCase() ? input.accountName : null,
+    },
+    accountId,
+  );
+  if (dup) throw new Error(dup);
+
   const typeChanging =
     input.accountType != null && input.accountType !== existing.accountType;
   const codeChanging =
@@ -724,13 +867,19 @@ export async function syncStandardChart(
       INSERT INTO accounts (
         company_id, account_code, account_name, account_type, sub_type,
         can_post, system_account, description, is_active, level, created_by_id
-      ) VALUES (
-        ${companyId}::uuid, ${a.accountCode}, ${a.accountName},
-        ${a.accountType}::account_type, ${a.subType ?? null},
-        ${a.canPost !== false}, ${a.systemAccount ?? null},
-        ${a.description ?? null}, true, 0, ${actor.id ?? null}
       )
-      ON CONFLICT (company_id, account_code) DO NOTHING
+      SELECT ${companyId}::uuid, ${a.accountCode}, ${a.accountName},
+             ${a.accountType}::account_type, ${a.subType ?? null},
+             ${a.canPost !== false}, ${a.systemAccount ?? null},
+             ${a.description ?? null}, true, 0, ${actor.id ?? null}
+       WHERE NOT EXISTS (
+         SELECT 1 FROM accounts
+          WHERE company_id = ${companyId}::uuid AND is_active
+            AND lower(btrim(account_name)) = lower(btrim(${a.accountName}))
+       )
+      -- Any conflict: the same code, or (accounts_company_name_uq) an active
+      -- account already called this. A sync fills gaps; it never duplicates.
+      ON CONFLICT DO NOTHING
       RETURNING account_code, account_name
     `)) as unknown as Array<Record<string, unknown>>;
 

@@ -104,7 +104,7 @@ suite("chart of accounts", () => {
         accountsRepo.createAccount(tx, mk({ accountCode: "4000" })));
       await expect(
         asTenant(companyA, (tx) =>
-          accountsRepo.createAccount(tx, mk({ accountCode: "4010", parentId: leaf.id }))),
+          accountsRepo.createAccount(tx, mk({ accountCode: "4010", accountName: "Sales child", parentId: leaf.id }))),
       ).rejects.toThrow(/header/i);
     });
   });

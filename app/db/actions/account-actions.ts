@@ -3,9 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { userMessage } from "../errors";
 import { z } from "zod";
+import { sql } from "drizzle-orm";
 import { withAuthorizedTenant } from "../tenant";
 import { FINANCE_WRITE_ROLES } from "@/lib/utils/role-gates";
 import * as accountsRepo from "../repositories/accounts";
+import { codeProblem, translateCode, suggestCodes, rangeFor, nextCodeInRange, SERIES_NAMES } from "@/lib/coa-series";
 
 /**
  * The chart of accounts on Postgres.
@@ -83,6 +85,9 @@ export async function createAccountPg(
     return await withAuthorizedTenant(
       [...FINANCE_WRITE_ROLES],
       async (tx, { companyId }) => {
+        const series = await accountsRepo.getCodeSeries(tx, companyId);
+        const off = codeProblem(series, parsed.data.accountCode, parsed.data.accountType, parsed.data.subType);
+        if (off) return { success: false as const, error: off, fieldErrors: { accountCode: [off] } };
         const created = await accountsRepo.createAccount(tx, {
           companyId,
           ...parsed.data,
@@ -131,18 +136,12 @@ export async function quickCreateExpenseAccountPg(formData: FormData) {
     return { success: false as const, error: "Account name is required", values };
   }
 
-  const { DIRECT_COST_SUBTYPES, COA_RANGES, nextCodeInRange } = await import(
-    "@/lib/coa-codes"
-  );
-  // lib/coa-codes.js is plain JS, so the tuple shape has to be asserted.
-  const range = (
-    DIRECT_COST_SUBTYPES.has(subType) ? COA_RANGES.direct_cost : COA_RANGES.expense
-  ) as [number, number];
-
   try {
     return await withAuthorizedTenant(
       [...FINANCE_WRITE_ROLES],
       async (tx, { companyId }) => {
+        const series = await accountsRepo.getCodeSeries(tx, companyId);
+        const range = rangeFor(series, "expense", subType) as [number, number];
         let finalCode = accountCode;
         if (!finalCode) {
           const existing = await accountsRepo.listAccounts(tx, {
@@ -160,16 +159,8 @@ export async function quickCreateExpenseAccountPg(formData: FormData) {
             };
           }
         } else {
-          const codeNum = parseInt(finalCode, 10);
-          if (codeNum < range[0] || codeNum > range[1]) {
-            return {
-              success: false as const,
-              error: `${
-                DIRECT_COST_SUBTYPES.has(subType) ? "Direct cost/COGS" : "Expense"
-              } account codes must be between ${range[0]} and ${range[1]}`,
-              values,
-            };
-          }
+          const off = codeProblem(series, finalCode, "expense", subType);
+          if (off) return { success: false as const, error: off, values };
         }
 
         // Uniqueness is a unique index, not a SELECT-then-INSERT: two people
@@ -216,7 +207,17 @@ export async function updateAccountPg(
   }
 
   try {
-    return await withAuthorizedTenant([...FINANCE_WRITE_ROLES], async (tx) => {
+    return await withAuthorizedTenant([...FINANCE_WRITE_ROLES], async (tx, { companyId }) => {
+      const current = await accountsRepo.getAccount(tx, accountId);
+      const codeOrTypeChanged =
+        current &&
+        (String(current.accountCode) !== parsed.data.accountCode.toUpperCase() ||
+          String(current.accountType) !== parsed.data.accountType);
+      if (codeOrTypeChanged) {
+        const series = await accountsRepo.getCodeSeries(tx, companyId);
+        const off = codeProblem(series, parsed.data.accountCode, parsed.data.accountType, parsed.data.subType);
+        if (off) return { success: false as const, error: off, fieldErrors: { accountCode: [off] } };
+      }
       await accountsRepo.updateAccount(tx, accountId, {
         accountName: parsed.data.accountName,
         subType: parsed.data.subType,
@@ -328,10 +329,9 @@ export async function getAccountHierarchyPg() {
  * rather than a string beside it.
  */
 export async function getAccountFormOptionsPg() {
-  return withAuthorizedTenant([], async (tx) => {
+  return withAuthorizedTenant([], async (tx, { companyId }) => {
     const rows = await accountsRepo.listAccounts(tx, { activeOnly: true });
-
-    const { suggestCodes } = await import("@/lib/coa-codes");
+    const series = await accountsRepo.getCodeSeries(tx, companyId);
 
     return {
       headerAccounts: rows
@@ -344,7 +344,8 @@ export async function getAccountFormOptionsPg() {
         })),
       // Every code, not just the headers' — a range's next free code has to
       // step over the postable accounts in it too.
-      nextCodes: suggestCodes(rows.map((a) => a.accountCode)),
+      nextCodes: suggestCodes(rows.map((a) => a.accountCode), series),
+      series,
     };
   });
 }
@@ -388,10 +389,13 @@ export async function syncChartOfAccountsPg(): Promise<
 
     const result = await withAuthorizedTenant(
       [...FINANCE_WRITE_ROLES],
-      (tx, { user, companyId }) =>
-        accountsRepo.syncStandardChart(tx, companyId, definitions, {
-          id: user.id,
-        }),
+      async (tx, { user, companyId }) =>
+        accountsRepo.syncStandardChart(
+          tx,
+          companyId,
+          inSeries(definitions, await accountsRepo.getCodeSeries(tx, companyId)),
+          { id: user.id },
+        ),
     );
 
     revalidatePath("/dashboard/accounts");
@@ -448,8 +452,13 @@ export async function ensureAdvanceAccountsExistPg(): Promise<
 
     const result = await withAuthorizedTenant(
       [...FINANCE_WRITE_ROLES],
-      (tx, { user, companyId }) =>
-        accountsRepo.syncStandardChart(tx, companyId, subset, { id: user.id }),
+      async (tx, { user, companyId }) =>
+        accountsRepo.syncStandardChart(
+          tx,
+          companyId,
+          inSeries(subset, await accountsRepo.getCodeSeries(tx, companyId)),
+          { id: user.id },
+        ),
     );
 
     revalidatePath("/dashboard/accounts");
@@ -525,4 +534,292 @@ export async function getAccountsByTypePg(types: string[]) {
 
     return grouped;
   });
+}
+
+// ── Code series, renumbering, export and import ─────────────────────────────
+
+type ChartDefinition = {
+  accountCode: string;
+  accountName: string;
+  accountType: string;
+  subType?: string | null;
+  parentCode?: string | null;
+  canPost?: boolean;
+  systemAccount?: string | null;
+  description?: string | null;
+};
+
+/** The standard chart's codes moved into a company's series. */
+function inSeries<T extends ChartDefinition>(definitions: T[], series: string): T[] {
+  if (series === "standard") return definitions;
+  const byCode = new Map(definitions.map((d) => [d.accountCode, d]));
+  const move = (d: ChartDefinition) =>
+    translateCode(d.accountCode, d.accountType, d.subType ?? null, "standard", series) ?? d.accountCode;
+  return definitions.map((d) => {
+    const parent = d.parentCode ? byCode.get(d.parentCode) : null;
+    return { ...d, accountCode: move(d), parentCode: parent ? move(parent) : d.parentCode };
+  });
+}
+
+export async function getCodeSeriesPg() {
+  return withAuthorizedTenant([], (tx, { companyId }) => accountsRepo.getCodeSeries(tx, companyId));
+}
+
+/**
+ * Moves the chart to another series. Every code keeps its last three digits
+ * (1130 Inventory → 4130 in the cost code series); posted entries keep the
+ * code they were posted under.
+ */
+export async function renumberChartPg(toSeries: string): Promise<ActionResult> {
+  if (!SERIES_NAMES.includes(toSeries)) return { success: false, error: "Unknown code series" };
+  try {
+    const r = await withAuthorizedTenant([...FINANCE_WRITE_ROLES], (tx, { companyId }) =>
+      accountsRepo.renumberChart(tx, companyId, toSeries, translateCode),
+    );
+    revalidatePath("/dashboard/accounts");
+    revalidatePath("/dashboard/accounts/settings");
+    return {
+      success: true,
+      message:
+        r.from === r.to
+          ? "The chart already uses this series"
+          : `Chart renumbered — ${r.moved} account code${r.moved === 1 ? "" : "s"} changed`,
+    };
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+const CSV_COLUMNS = [
+  "account_code",
+  "account_name",
+  "account_type",
+  "sub_type",
+  "parent_code",
+  "can_post",
+  "is_active",
+  "system_account",
+  "description",
+] as const;
+
+function csvCell(v: unknown) {
+  const s = v == null ? "" : String(v);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** The chart as CSV, one row per account, parents by code. */
+export async function exportChartCsvPg(): Promise<{ success: true; csv: string } | { success: false; error: string }> {
+  try {
+    const rows = await withAuthorizedTenant([], (tx) => accountsRepo.chartRows(tx));
+    const lines = [CSV_COLUMNS.join(",")];
+    for (const r of rows) lines.push(CSV_COLUMNS.map((c) => csvCell(r[c])).join(","));
+    return { success: true, csv: lines.join("\r\n") + "\r\n" };
+  } catch (err) {
+    return { success: false, error: userMessage(err) };
+  }
+}
+
+/** RFC 4180-ish: quoted fields, doubled quotes, commas and newlines inside quotes. */
+function parseCsv(text: string): string[][] {
+  const out: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let quoted = false;
+  const src = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quoted) {
+      if (ch === '"' && src[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ",") { row.push(cell); cell = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && src[i + 1] === "\n") i++;
+      row.push(cell); cell = "";
+      if (row.some((c) => c.trim() !== "")) out.push(row);
+      row = [];
+    } else cell += ch;
+  }
+  row.push(cell);
+  if (row.some((c) => c.trim() !== "")) out.push(row);
+  return out;
+}
+
+/**
+ * Imports a chart CSV, matched by account code. A code already in the chart
+ * updates that account's name, sub type, description and parent; a new code
+ * creates the account. Nothing is deleted. All rows or none: one bad row
+ * (wrong block, duplicate name, unknown parent) stops the import with every
+ * problem listed by line.
+ */
+export async function importChartCsvPg(
+  csvText: string,
+): Promise<{ success: true; message: string; created: number; updated: number } | { success: false; error: string; problems?: string[] }> {
+  const rows = parseCsv(String(csvText ?? ""));
+  if (rows.length < 2) return { success: false, error: "The file has no rows under its header." };
+  const header = rows[0].map((h) => h.trim().toLowerCase().replace(/\s+/g, "_"));
+  const col = (name: string) => header.indexOf(name);
+  for (const need of ["account_code", "account_name", "account_type"]) {
+    if (col(need) < 0) return { success: false, error: `The header needs a ${need} column.` };
+  }
+  const get = (r: string[], name: string) => (col(name) >= 0 ? (r[col(name)] ?? "").trim() : "");
+  const records = rows.slice(1).map((r, i) => ({
+    line: i + 2,
+    code: get(r, "account_code").toUpperCase(),
+    name: get(r, "account_name"),
+    type: get(r, "account_type").toLowerCase(),
+    subType: get(r, "sub_type") || null,
+    parentCode: get(r, "parent_code").toUpperCase() || null,
+    description: get(r, "description") || null,
+  }));
+
+  const problems: string[] = [];
+  const seenCodes = new Map<string, number>();
+  const seenNames = new Map<string, number>();
+  for (const r of records) {
+    if (!r.code) problems.push(`Line ${r.line}: no account code.`);
+    if (!r.name) problems.push(`Line ${r.line}: no account name.`);
+    if (!["asset", "liability", "equity", "revenue", "expense"].includes(r.type))
+      problems.push(`Line ${r.line}: account type "${r.type}" is not asset, liability, equity, revenue or expense.`);
+    const prevCode = seenCodes.get(r.code);
+    if (r.code && prevCode) problems.push(`Line ${r.line}: code ${r.code} is also on line ${prevCode}.`);
+    seenCodes.set(r.code, r.line);
+    const key = r.name.toLowerCase();
+    const prevName = seenNames.get(key);
+    if (r.name && prevName) problems.push(`Line ${r.line}: "${r.name}" is also on line ${prevName}.`);
+    seenNames.set(key, r.line);
+  }
+  if (problems.length) return { success: false, error: "Nothing was imported.", problems: problems.slice(0, 30) };
+
+  try {
+    return await withAuthorizedTenant([...FINANCE_WRITE_ROLES], async (tx, { companyId, user }) => {
+      const series = await accountsRepo.getCodeSeries(tx, companyId);
+      const existing = await accountsRepo.listAccounts(tx, { activeOnly: false });
+      const byCode = new Map(existing.map((a) => [a.accountCode, a]));
+      const issues: string[] = [];
+      let created = 0;
+      let updated = 0;
+
+      // Parents first: a row whose parent is created by this file needs that
+      // parent in place before it.
+      const pending = [...records];
+      const order: typeof records = [];
+      const known = new Set(existing.map((a) => a.accountCode));
+      for (let pass = 0; pending.length && pass < 25; pass++) {
+        for (let i = pending.length - 1; i >= 0; i--) {
+          const r = pending[i];
+          if (!r.parentCode || known.has(r.parentCode) || !seenCodes.has(r.parentCode)) {
+            order.push(r);
+            known.add(r.code);
+            pending.splice(i, 1);
+          }
+        }
+      }
+      for (const r of pending) issues.push(`Line ${r.line}: parent ${r.parentCode} loops back to itself.`);
+      order.sort((a, b) => (a.parentCode ? 1 : 0) - (b.parentCode ? 1 : 0));
+
+      for (const r of order) {
+        const have = byCode.get(r.code);
+        const parent = r.parentCode ? byCode.get(r.parentCode) : null;
+        if (r.parentCode && !parent) {
+          issues.push(`Line ${r.line}: parent ${r.parentCode} is not in the chart or the file.`);
+          continue;
+        }
+        if (have) {
+          if (have.accountType !== r.type) {
+            issues.push(`Line ${r.line}: ${r.code} is a ${have.accountType} account; the file says ${r.type}.`);
+            continue;
+          }
+          const dup = await accountsRepo.duplicateProblem(
+            tx,
+            { accountName: have.accountName.trim().toLowerCase() === r.name.toLowerCase() ? null : r.name },
+            have.id,
+          );
+          if (dup) { issues.push(`Line ${r.line}: ${dup}`); continue; }
+          await tx.execute(sql`
+            UPDATE accounts
+               SET account_name = ${r.name},
+                   sub_type = COALESCE(${r.subType}, sub_type),
+                   description = COALESCE(${r.description}, description),
+                   parent_id = COALESCE(${parent?.id ?? null}::uuid, parent_id),
+                   updated_at = now()
+             WHERE id = ${have.id}::uuid
+          `);
+          updated++;
+        } else {
+          const off = codeProblem(series, r.code, r.type, r.subType);
+          if (off) { issues.push(`Line ${r.line}: ${r.code} — ${off}`); continue; }
+          if (parent && parent.canPost) {
+            // A parent is a header: nothing posts to "Current Assets" itself.
+            const [{ n }] = (await tx.execute(sql`
+              SELECT COUNT(*)::int AS n FROM journal_lines WHERE account_id = ${parent.id}::uuid
+            `)) as unknown as Array<{ n: number }>;
+            if (Number(n) > 0) {
+              issues.push(`Line ${r.line}: parent ${parent.accountCode} has postings, so it cannot become a header.`);
+              continue;
+            }
+            await tx.execute(sql`UPDATE accounts SET can_post = false, sub_type = 'header' WHERE id = ${parent.id}::uuid`);
+            parent.canPost = false;
+            parent.subType = "header";
+          }
+          if (parent && parent.accountType !== r.type) {
+            issues.push(`Line ${r.line}: parent ${parent.accountCode} is a ${parent.accountType} account; this row is ${r.type}.`);
+            continue;
+          }
+          try {
+            const made = await accountsRepo.createAccount(tx, {
+              companyId,
+              accountCode: r.code,
+              accountName: r.name,
+              accountType: r.type as "asset",
+              subType: r.subType,
+              parentId: parent?.id ?? null,
+              description: r.description,
+              createdById: user.id,
+            });
+            byCode.set(made.accountCode, made);
+            created++;
+          } catch (e) {
+            issues.push(`Line ${r.line}: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+      }
+
+      if (issues.length) {
+        // Undo everything this import did: all rows or none.
+        throw Object.assign(new Error("IMPORT_REFUSED"), { issues });
+      }
+      await accountsRepo.repairPaths(tx, companyId);
+      revalidatePath("/dashboard/accounts");
+      return {
+        success: true as const,
+        created,
+        updated,
+        message: `Imported — ${created} created, ${updated} updated`,
+      };
+    });
+  } catch (err) {
+    const issues = (err as { issues?: string[] })?.issues;
+    if (issues) return { success: false, error: "Nothing was imported.", problems: issues.slice(0, 30) };
+    return { success: false, error: userMessage(err) };
+  }
+}
+
+/**
+ * Each account's parent (header) account, for pickers that list parents
+ * first. Keyed by the child's id; accounts at the top have no entry.
+ */
+export async function getAccountParentsPg(): Promise<Record<string, { id: string; code: string; name: string }>> {
+  try {
+    const rows = (await withAuthorizedTenant([], (tx) =>
+      tx.execute(sql`
+        SELECT a.id::text AS id, p.id::text AS pid, p.account_code AS code, p.account_name AS name
+          FROM accounts a JOIN accounts p ON p.id = a.parent_id
+      `),
+    )) as unknown as Array<{ id: string; pid: string; code: string; name: string }>;
+    return Object.fromEntries(rows.map((r) => [r.id, { id: r.pid, code: r.code, name: r.name }]));
+  } catch {
+    return {};
+  }
 }

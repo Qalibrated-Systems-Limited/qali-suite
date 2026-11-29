@@ -7,6 +7,8 @@ import { roleAllowed } from "@/lib/permissions";
 import { SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import AccountSetupCard from "./components/AccountSetupCard";
 import ChartOfAccountsSyncCard from "./components/ChartOfAccountsSyncCard";
+import CodeSeriesCard from "./components/CodeSeriesCard";
+import { getCodeSeriesPg } from "@/app/db/actions/account-actions";
 
 export const metadata = { title: "Finance Settings" };
 
@@ -25,6 +27,7 @@ export default async function FinanceSettingsPage() {
 
   // The same roles the thresholds page admits.
   const thresholds = roleAllowed(role, ["Admin", "CFO"]);
+  const series = await getCodeSeriesPg();
 
   return (
     <div className="max-w-5xl space-y-5 sm:space-y-8 sm:p-2 lg:p-4">
@@ -95,6 +98,7 @@ export default async function FinanceSettingsPage() {
           <AccountSetupCard />
         </Suspense>
         <ChartOfAccountsSyncCard />
+        <CodeSeriesCard series={series} />
       </SettingsSection>
     </div>
   );

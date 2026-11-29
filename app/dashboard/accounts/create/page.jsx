@@ -13,7 +13,7 @@ export default async function CreateAccountPage() {
   // Both reads were Mongo, and both failed silently — see the action's header
   // for what each one cost. Tenant scoping is RLS's now, not a filter this
   // page has to remember.
-  const { headerAccounts: serializedHeaders, nextCodes } =
+  const { headerAccounts: serializedHeaders, nextCodes, series } =
     await getAccountFormOptionsPg();
 
   return (
@@ -34,7 +34,7 @@ export default async function CreateAccountPage() {
       </div>
 
       {/* Form */}
-      <AccountForm headerAccounts={serializedHeaders} nextCodes={nextCodes} />
+      <AccountForm headerAccounts={serializedHeaders} nextCodes={nextCodes} series={series} />
     </div>
   );
 }

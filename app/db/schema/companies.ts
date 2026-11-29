@@ -164,6 +164,8 @@ export const companySettings = pgTable(
     requireGrn: boolean("require_grn").notNull().default(true),
 
     fiscalYearStartMonth: integer("fiscal_year_start_month").notNull().default(1),
+    /** lib/coa-series.js — 'standard' or 'cost_code'. */
+    accountCodeSeries: text("account_code_series").notNull().default("standard"),
 
     invoicePrefix: text("invoice_prefix").notNull().default("INV"),
     billPrefix: text("bill_prefix").notNull().default("BILL"),
