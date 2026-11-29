@@ -2,9 +2,9 @@
 
 import { useActionState } from "react";
 import { useRouter } from "next/navigation";
-import { createParty, updateParty } from "@/app/db/actions/party-actions";
+import { createParty, updateParty, getPartyDepartmentOptions } from "@/app/db/actions/party-actions";
 import { toast } from "sonner";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
@@ -27,6 +27,14 @@ export default function PartyForm({ party = null, lockedType = null }) {
   // Use different action based on mode
   const action = isEdit ? updateParty.bind(null, party._id) : createParty;
   const [state, formAction, isPending] = useActionState(action, {});
+  // Radix selects keep their own state, and React resets a form after each
+  // submit — so a refused submit used to drop the chosen type and the retry
+  // saved a supplier as a customer. Hold both selects here instead.
+  const [type, setType] = useState(effectiveType);
+  const [whtRate, setWhtRate] = useState(String(party?.whtRate ?? 0));
+  useEffect(() => {
+    if (state.error) toast.error(state.error);
+  }, [state]);
 
   // Handle success - redirect to appropriate page
   useEffect(() => {
@@ -55,6 +63,11 @@ export default function PartyForm({ party = null, lockedType = null }) {
 
   return (
     <form action={formAction} className="space-y-6">
+      {state.error && (
+        <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+          {state.error}
+        </p>
+      )}
       {/* Header */}
       <div>
         <h1 className="text-2xl font-bold tracking-tight">{getTitle()}</h1>
@@ -81,7 +94,7 @@ export default function PartyForm({ party = null, lockedType = null }) {
             <Label htmlFor="type">
               Party Type <span className="text-destructive">*</span>
             </Label>
-            <Select name="type" defaultValue={state.values?.type ?? effectiveType} disabled={!!lockedType}>
+            <Select value={type} onValueChange={setType} disabled={!!lockedType}>
               <SelectTrigger className={lockedType ? "bg-muted" : ""}>
                 <SelectValue placeholder="Select type..." />
               </SelectTrigger>
@@ -92,9 +105,7 @@ export default function PartyForm({ party = null, lockedType = null }) {
                 <SelectItem value="both">Both (Customer & Supplier)</SelectItem>
               </SelectContent>
             </Select>
-            {lockedType && (
-              <input type="hidden" name="type" value={lockedType} />
-            )}
+            <input type="hidden" name="type" value={lockedType || type} />
             {state.errors?.type && (
               <p className="text-sm text-destructive">{state.errors.type[0]}</p>
             )}
@@ -176,7 +187,9 @@ export default function PartyForm({ party = null, lockedType = null }) {
 
           {/* Tax PIN */}
           <div className="space-y-2">
-            <Label htmlFor="taxPin">KRA Tax PIN</Label>
+            <Label htmlFor="taxPin">
+              KRA Tax PIN <span className="text-xs font-normal text-muted-foreground">(required for suppliers)</span>
+            </Label>
             <Input
               id="taxPin"
               name="taxPin"
@@ -219,13 +232,7 @@ export default function PartyForm({ party = null, lockedType = null }) {
 
             <div className="space-y-2">
               <Label htmlFor="department">Department</Label>
-              <Input
-                id="department"
-                name="department"
-                defaultValue={state.values?.department ?? party?.department ?? ""}
-                placeholder="Finance"
-                className="bg-background"
-              />
+              <DepartmentSelect defaultValue={state.values?.department ?? party?.department ?? ""} />
             </div>
 
             <div className="space-y-2">
@@ -280,7 +287,8 @@ export default function PartyForm({ party = null, lockedType = null }) {
 
           <div className="space-y-2">
             <Label htmlFor="whtRate">WHT Rate (%)</Label>
-            <Select name="whtRate" defaultValue={String(state.values?.whtRate ?? party?.whtRate ?? 0)}>
+            <input type="hidden" name="whtRate" value={whtRate} />
+            <Select value={whtRate} onValueChange={setWhtRate}>
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
@@ -406,5 +414,31 @@ export default function PartyForm({ party = null, lockedType = null }) {
         </Button>
       </div>
     </form>
+  );
+}
+
+
+/** The company's departments (HR → Departments), plus the saved value if it is not one of them. */
+function DepartmentSelect({ defaultValue }) {
+  const [options, setOptions] = useState([]);
+  useEffect(() => {
+    getPartyDepartmentOptions().then(setOptions).catch(() => setOptions([]));
+  }, []);
+  const all = defaultValue && !options.includes(defaultValue) ? [defaultValue, ...options] : options;
+  return (
+    <select
+      id="department"
+      name="department"
+      defaultValue={defaultValue}
+      key={all.join("|")}
+      className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+    >
+      <option value="">{all.length ? "Choose a department…" : "None yet — add in HR → Departments"}</option>
+      {all.map((d) => (
+        <option key={d} value={d}>
+          {d}
+        </option>
+      ))}
+    </select>
   );
 }

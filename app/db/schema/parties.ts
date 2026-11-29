@@ -9,6 +9,7 @@ import {
   index,
   uniqueIndex,
   check,
+  date,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { companies } from "./companies";
@@ -97,6 +98,14 @@ export const parties = pgTable(
 
     /** Free text about the party (0032). Nothing derives from it. */
     notes: text("notes"),
+    /* suppliers_are_prequalified_with_their_documents */
+    prequalStatus: text("prequal_status").notNull().default("pending"),
+    prequalValidUntil: date("prequal_valid_until"),
+    prequalDecidedByName: text("prequal_decided_by_name"),
+    prequalDecidedAt: timestamp("prequal_decided_at", { withTimezone: true }),
+    prequalNotes: text("prequal_notes").notNull().default(""),
+    kraCheckedAt: timestamp("kra_checked_at", { withTimezone: true }),
+    kraCheckResult: text("kra_check_result"),
 
     isActive: boolean("is_active").notNull().default(true),
 

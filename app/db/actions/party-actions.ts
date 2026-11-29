@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { kraPinProblem, normaliseKraPin, comparableName } from "@/lib/suppliers/kra";
 import { sql } from "drizzle-orm";
 import { withAuthorizedTenant } from "../tenant";
 import { userMessage } from "../errors";
@@ -30,7 +31,11 @@ export type ActionResult =
   | { success: true; partyId?: string; message?: string }
   | { success: false; error?: string; errors?: Record<string, string[]>; values?: unknown };
 
+/** A rule a person can fix by changing what they typed; shown as written. */
+class SupplierRuleError extends Error {}
+
 function toActionError(err: unknown): string {
+  if (err instanceof SupplierRuleError) return err.message;
   const message = err instanceof Error ? err.message : String(err);
   if (
     message.includes("permission") ||
@@ -119,6 +124,37 @@ function readForm(formData: FormData) {
   };
 }
 
+
+type PartyTx = Parameters<Parameters<typeof withAuthorizedTenant>[1]>[0];
+
+/**
+ * A supplier needs a valid KRA PIN, and is entered once: the same PIN, or the
+ * same name (ignoring case, punctuation and "Ltd"), already on another party
+ * is refused, naming the one that exists.
+ */
+async function supplierProblem(tx: PartyTx, input: { name: string; taxPin?: string | null; isSupplier: boolean }, exceptId: string | null = null) {
+  if (!input.isSupplier) return null;
+  const pinIssue = kraPinProblem(input.taxPin);
+  if (pinIssue) return pinIssue;
+  const pin = normaliseKraPin(input.taxPin);
+  const [samePin] = (await tx.execute(sql`
+    SELECT name FROM parties
+     WHERE upper(replace(COALESCE(tax_pin, ''), ' ', '')) = ${pin}
+       AND (${exceptId}::uuid IS NULL OR id <> ${exceptId}::uuid)
+     LIMIT 1
+  `)) as unknown as Array<{ name: string }>;
+  if (samePin) return `KRA PIN ${pin} is already registered to "${samePin.name}". Use that record instead of adding it again.`;
+  const wanted = comparableName(input.name);
+  if (wanted) {
+    const rows = (await tx.execute(sql`
+      SELECT name FROM parties WHERE is_supplier AND (${exceptId}::uuid IS NULL OR id <> ${exceptId}::uuid)
+    `)) as unknown as Array<{ name: string }>;
+    const same = rows.find((r) => comparableName(r.name) === wanted);
+    if (same) return `A supplier called "${same.name}" already exists. Use that record instead of adding it again.`;
+  }
+  return null;
+}
+
 export async function createParty(
   _prevState: unknown,
   formData: FormData,
@@ -137,21 +173,36 @@ export async function createParty(
   try {
     const party = await withAuthorizedTenant(
       [...PARTY_MANAGE_ROLES],
-      async (tx, { user, companyId }) =>
-        partiesRepo.createParty(tx, {
+      async (tx, { user, companyId }) => {
+        const roles = rolesFor(d.type);
+        const problem = await supplierProblem(tx, { name: d.name, taxPin: d.taxPin, isSupplier: Boolean(roles.isSupplier) });
+        if (problem) throw new SupplierRuleError(problem);
+        const created = await partiesRepo.createParty(tx, {
           companyId,
           name: d.name,
-          ...rolesFor(d.type),
+          ...roles,
           displayName: blank(d.displayName),
           email: blank(d.email)?.toLowerCase() ?? null,
           phone: blank(d.phone),
-          taxPin: blank(d.taxPin),
+          taxPin: roles.isSupplier ? normaliseKraPin(d.taxPin) : blank(d.taxPin),
           creditLimit: money(d.creditLimit),
           paymentTermsDays: d.paymentTermsDays,
           employeeNumber: blank(d.employeeNumber),
           notes: blank(d.notes),
           createdById: user.id,
-        }),
+        });
+        // These were dropped on create and only saved by a later edit.
+        await partiesRepo.updateParty(tx, created.id, {
+          department: blank(d.department),
+          designation: blank(d.designation),
+          whtApplicable: d.whtApplicable === "true" || d.whtApplicable === "on",
+          whtRate: money(d.whtRate),
+          bankName: blank(d.bankName),
+          bankAccountNumber: blank(d.accountNumber),
+          lastModifiedById: user.id,
+        });
+        return created;
+      },
     );
 
     revalidatePath("/dashboard/parties");
@@ -186,14 +237,17 @@ export async function updateParty(
   try {
     await withAuthorizedTenant(
       [...PARTY_MANAGE_ROLES],
-      async (tx, { user }) =>
-        partiesRepo.updateParty(tx, partyId, {
+      async (tx, { user }) => {
+        const roles = rolesFor(d.type);
+        const problem = await supplierProblem(tx, { name: d.name, taxPin: d.taxPin, isSupplier: Boolean(roles.isSupplier) }, partyId);
+        if (problem) throw new SupplierRuleError(problem);
+        return partiesRepo.updateParty(tx, partyId, {
           name: d.name,
-          ...rolesFor(d.type),
+          ...roles,
           displayName: blank(d.displayName),
           email: blank(d.email)?.toLowerCase() ?? null,
           phone: blank(d.phone),
-          taxPin: blank(d.taxPin),
+          taxPin: roles.isSupplier ? normaliseKraPin(d.taxPin) : blank(d.taxPin),
           creditLimit: money(d.creditLimit),
           paymentTermsDays: d.paymentTermsDays,
           employeeNumber: blank(d.employeeNumber),
@@ -205,7 +259,8 @@ export async function updateParty(
           bankAccountNumber: blank(d.accountNumber),
           notes: blank(d.notes),
           lastModifiedById: user.id,
-        }),
+        });
+      },
     );
 
     revalidatePath("/dashboard/parties");
@@ -237,15 +292,21 @@ export async function quickCreateParty(formData: FormData) {
   try {
     const party = await withAuthorizedTenant(
       [...PARTY_MANAGE_ROLES],
-      async (tx, { user, companyId }) =>
-        partiesRepo.createParty(tx, {
+      async (tx, { user, companyId }) => {
+        const roles = rolesFor(type);
+        const taxPin = formData.get("taxPin");
+        const problem = await supplierProblem(tx, { name, taxPin: taxPin ? String(taxPin) : null, isSupplier: Boolean(roles.isSupplier) });
+        if (problem) throw new SupplierRuleError(problem);
+        return partiesRepo.createParty(tx, {
           companyId,
           name,
-          ...rolesFor(type),
+          ...roles,
           email: blank(formData.get("email"))?.toLowerCase() ?? null,
           phone: blank(formData.get("phone")),
+          taxPin: roles.isSupplier ? normaliseKraPin(taxPin) : blank(taxPin),
           createdById: user.id,
-        }),
+        });
+      },
     );
 
     revalidatePath("/dashboard/parties");
@@ -652,5 +713,20 @@ export async function unlinkUserFromParty(
       success: false,
       errors: { _form: [userMessage(error, "Failed to unlink user")] },
     };
+  }
+}
+
+
+/** Departments for the party form's picker: the company's departments. */
+export async function getPartyDepartmentOptions() {
+  try {
+    return await withAuthorizedTenant([], async (tx) => {
+      const rows = (await tx.execute(sql`
+        SELECT name FROM departments WHERE COALESCE(is_active, true) ORDER BY name
+      `)) as unknown as Array<{ name: string }>;
+      return rows.map((r) => r.name);
+    });
+  } catch {
+    return [];
   }
 }

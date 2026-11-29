@@ -1,4 +1,8 @@
 import { notFound } from "next/navigation";
+import SupplierPrequalPanel from "./SupplierPrequalPanel";
+import { getSupplierPrequal } from "@/app/db/actions/supplier-prequal-actions";
+import { roleAllowed } from "@/lib/permissions";
+import { PROCUREMENT_ROLES } from "@/lib/utils/role-gates";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -52,6 +56,8 @@ export default async function PartyDetailPage({ id }) {
     ]);
     party.userId = linkedUser?._id ?? null;
   }
+
+  const prequal = await getSupplierPrequal(party._id ?? party.id);
 
   // Format currency
   const formatCurrency = (amount) => {
@@ -363,6 +369,13 @@ export default async function PartyDetailPage({ id }) {
           </Card>
         </div>
       </div>
+      {prequal?.isSupplier && (
+        <SupplierPrequalPanel
+          partyId={party._id ?? party.id}
+          prequal={prequal}
+          canDecide={roleAllowed(user?.role, [...PROCUREMENT_ROLES])}
+        />
+      )}
     </div>
   );
 }

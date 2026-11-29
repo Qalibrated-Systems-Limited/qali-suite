@@ -54,8 +54,13 @@ suite("party actions (end to end)", () => {
     return fd;
   }
 
-  const make = (over = {}) =>
-    party.createParty(null, form({ name: "Acme Ltd", type: "customer", ...over }));
+  // Suppliers need a KRA PIN, unique per company: give each one its own.
+  let pinNo = 100000000;
+  const make = (over = {}) => {
+    const fields = { name: "Acme Ltd", type: "customer", ...over };
+    if (["supplier", "both"].includes(fields.type) && !fields.taxPin) fields.taxPin = `P${pinNo++}X`;
+    return party.createParty(null, form(fields));
+  };
 
   beforeEach(async () => {
     await admin`TRUNCATE companies, _migration_id_map, entry_counters CASCADE`;
@@ -350,6 +355,7 @@ suite("party actions (end to end)", () => {
         form({
           name: "Acme Limited",
           type: "both",
+          taxPin: "P051234567X",
           email: "new@acme.co",
           creditLimit: 90000,
           paymentTermsDays: 60,

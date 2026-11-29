@@ -370,6 +370,19 @@ function VendorCombobox({ vendors = [], employees = [], defaultValue, error, onV
             </div>
 
             <div className="space-y-2">
+              <Label>
+                KRA PIN <span className="text-red-500">*</span>
+              </Label>
+              <Input
+                name="taxPin"
+                placeholder="e.g. P051234567X"
+                required
+                disabled={creating}
+                className="uppercase"
+              />
+            </div>
+
+            <div className="space-y-2">
               <Label>Phone</Label>
               <Input
                 name="phone"

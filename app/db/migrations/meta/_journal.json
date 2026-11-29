@@ -1086,6 +1086,13 @@
       "when": 1795981526735,
       "tag": "20261129T194526_claims_pass_line_manager_cfo_and_md",
       "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1795981802731,
+      "tag": "20261129T195002_suppliers_are_prequalified_with_their_documents",
+      "breakpoints": true
     }
   ]
 }

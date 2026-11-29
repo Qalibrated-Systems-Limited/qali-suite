@@ -36,6 +36,7 @@ const PATHS: Record<string, (id: string) => string> = {
   stock_count: (id) => `/dashboard/stock-counts/${id}`,
   nonconformance: (id) => `/dashboard/ncr/${id}`,
   stock_request: (id) => `/dashboard/requests/${id}`,
+  supplier: (id) => `/dashboard/parties/${id}`,
 };
 
 async function recordExists(tx: Tx, type: string, id: string) {
