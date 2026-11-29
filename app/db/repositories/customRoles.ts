@@ -146,3 +146,33 @@ export async function getCustomRole(tx: Tx, id: string) {
     .limit(1);
   return row ?? null;
 }
+
+
+/**
+ * Make sure this company has every standard (permanent) role. Idempotent;
+ * called when the roles page loads, so companies created after a role was
+ * added get it too.
+ */
+export async function ensureStandardRoles(tx: Tx, companyId: string) {
+  const { STANDARD_ROLES } = await import("@/lib/standard-roles");
+  for (const r of STANDARD_ROLES) {
+    await tx.execute(sql`
+      INSERT INTO custom_roles (company_id, name, base_role, description, is_system, created_by_name)
+      SELECT ${companyId}::uuid, ${r.name}, ${r.baseRole}, ${r.description}, true, 'System'
+       WHERE NOT EXISTS (SELECT 1 FROM custom_roles WHERE company_id = ${companyId}::uuid AND lower(name) = lower(${r.name}))
+    `);
+    // A same-named role a company created itself becomes the permanent one.
+    await tx.execute(sql`UPDATE custom_roles SET is_system = true WHERE company_id = ${companyId}::uuid AND lower(name) = lower(${r.name}) AND NOT is_system`);
+  }
+}
+
+/** How many people hold each role in this company, by lower-cased name. */
+export async function roleHolderCounts(tx: Tx, companyId: string): Promise<Record<string, number>> {
+  const rows = (await tx.execute(sql`
+    SELECT lower(COALESCE(a.role, u.role)) AS role, COUNT(*)::int AS n
+      FROM user_company_access a JOIN users u ON u.id = a.user_id
+     WHERE a.company_id = ${companyId}::uuid AND a.status = 'active'
+     GROUP BY 1
+  `)) as unknown as Array<{ role: string; n: number }>;
+  return Object.fromEntries(rows.map((r) => [r.role, r.n]));
+}

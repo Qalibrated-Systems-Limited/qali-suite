@@ -1065,6 +1065,13 @@
       "when": 1795673909756,
       "tag": "20261126T061829_people_get_notifications_on_their_devices",
       "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1795964018193,
+      "tag": "20261129T145338_every_company_has_the_permanent_departmental_roles",
+      "breakpoints": true
     }
   ]
 }

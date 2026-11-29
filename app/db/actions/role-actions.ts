@@ -63,6 +63,12 @@ export async function updateCustomRoleAction(prevState, formData) {
     await withAuthorizedTenant(ADMIN, async (tx, { companyId }) => {
       const existing = await repo.getCustomRole(tx, id);
       if (!existing) throw new Error("Role not found.");
+      if (
+        (existing as { isSystem?: boolean }).isSystem &&
+        existing.name.toLowerCase() !== parsed.data.name.toLowerCase()
+      ) {
+        throw new Error(`"${existing.name}" is a permanent role and cannot be renamed.`);
+      }
       // Renaming a role in use would orphan its holders — block it.
       if (
         existing.name.toLowerCase() !== parsed.data.name.toLowerCase() &&
@@ -87,12 +93,16 @@ export async function updateCustomRoleAction(prevState, formData) {
  */
 export async function getRolePermissionMatrix() {
   return withAuthorizedTenant([], async (tx, { companyId }) => {
+    await repo.ensureStandardRoles(tx, companyId);
+    const holders = await repo.roleHolderCounts(tx, companyId);
     const custom = await repo.listCustomRoles(tx, companyId);
     const roleNames = [
       ...userRoles.map((name) => ({ name, isCustom: false, isActive: true, baseRole: name })),
       ...custom.map((c) => ({
         name: c.name,
         isCustom: true,
+        isSystem: Boolean(c.isSystem),
+        description: c.description ?? "",
         isActive: c.isActive,
         baseRole: c.baseRole,
         id: c.id,
@@ -102,7 +112,7 @@ export async function getRolePermissionMatrix() {
     for (const r of roleNames) {
       const keys = await permRepo.effectiveKeys(tx, r.name);
       const explicit = await permRepo.hasExplicit(tx, r.name);
-      roles.push({ ...r, keys: [...keys], explicit });
+      roles.push({ ...r, keys: [...keys], explicit, holders: holders[r.name.toLowerCase()] ?? 0 });
     }
     return { modules: permissionsByModule(), roles };
   });
@@ -124,6 +134,9 @@ export async function getMyPermissionKeys() {
 /** Replace a role's permission set (admin only). */
 export async function setRolePermissionsAction(roleName: string, keys: string[]) {
   if (!roleName) return { error: "No role." };
+  if (String(roleName).toLowerCase() === "superadmin") {
+    return { error: "SuperAdmin always holds every permission; it cannot be changed." };
+  }
   // An Admin who unticks "Full administrative access" from Admin locks every
   // Admin out of this page — only a SuperAdmin could put it back.
   if (
@@ -149,6 +162,7 @@ export async function setRolePermissionsAction(roleName: string, keys: string[])
 /** Clear a role's overrides so it returns to its base's code defaults. */
 export async function resetRolePermissionsAction(roleName: string) {
   if (!roleName) return { error: "No role." };
+  if (String(roleName).toLowerCase() === "superadmin") return { error: "SuperAdmin cannot be changed." };
   try {
     await withAuthorizedTenant(ADMIN, (tx) => permRepo.resetRoleKeys(tx, roleName));
     revalidatePath("/dashboard/settings/roles");
@@ -178,6 +192,9 @@ export async function deleteCustomRoleAction(id: string) {
     await withAuthorizedTenant(ADMIN, async (tx, { companyId }) => {
       const existing = await repo.getCustomRole(tx, id);
       if (!existing) return;
+      if ((existing as { isSystem?: boolean }).isSystem) {
+        throw new Error(`"${existing.name}" is a permanent role. You can change its permissions, but not delete it.`);
+      }
       const inUse = await repo.customRoleInUse(tx, companyId, existing.name);
       if (inUse > 0) {
         throw new Error(
