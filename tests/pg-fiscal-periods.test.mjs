@@ -428,8 +428,11 @@ suite("fiscal periods", () => {
 
       // The narrow gate on reopening is the whole point: this must not be a
       // second, wider door into a closed period.
-      const closed = await fiscal.closeFiscalPeriod(ahead);
-      expect(closed.success).toBe(true);
+      // A month that has not ended cannot be closed at all.
+      const early = await fiscal.closeFiscalPeriod(ahead);
+      expect(early.success).toBe(false);
+      expect(early.error).toMatch(/has not ended yet/i);
+      await admin`UPDATE fiscal_periods SET status = 'closed', closed_at = now() WHERE id = ${ahead}::uuid`;
       const sneak = await fiscal.openFiscalPeriod(ahead);
       expect(sneak.success).toBe(false);
       expect(sneak.error).toMatch(/only a period that has not been opened/i);
@@ -452,6 +455,62 @@ suite("fiscal periods", () => {
       expect(drafts.done).toBe(false);
       expect(drafts.blocking).toBe(true);
       expect(drafts.detail).toMatch(/1 draft entry/);
+    });
+  });
+
+  // ── Period rules and exchange rates (each_fiscal_period_carries_its_exchange_rates)
+  describe("closing in order, rolling months and exchange rates", () => {
+    const ym = (d) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+
+    it("creates a year with months that have not started as future", async () => {
+      asRole("Admin");
+      const year = new Date().getUTCFullYear() + 1;
+      const r = await fiscal.createYearPeriods(year, "month");
+      expect(r.success).toBe(true);
+      const rows = await admin`SELECT DISTINCT status::text AS s FROM fiscal_periods WHERE company_id = ${companyUuid} AND year = ${year}`;
+      expect(rows.map((x) => x.s)).toEqual(["future"]);
+    });
+
+    it("closes months in order", async () => {
+      asRole("Admin");
+      const feb = await makePeriod({ startDate: "2025-02-01", endDate: "2025-02-28" });
+      const mar = await makePeriod({ startDate: "2025-03-01", endDate: "2025-03-31" });
+      const outOfOrder = await fiscal.closeFiscalPeriod(mar.period.id ?? mar.period._id);
+      expect(outOfOrder.success).toBe(false);
+      expect(outOfOrder.error).toMatch(/close February 2025 first/i);
+      expect((await fiscal.closeFiscalPeriod(feb.period.id ?? feb.period._id)).success).toBe(true);
+      expect((await fiscal.closeFiscalPeriod(mar.period.id ?? mar.period._id)).success).toBe(true);
+    });
+
+    it("keeps this month and next present", async () => {
+      asRole("Admin");
+      await fiscal.fetchFiscalPeriods();
+      const now = new Date();
+      const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+      const rows = await admin`SELECT period_code, status::text AS s FROM fiscal_periods WHERE company_id = ${companyUuid} ORDER BY start_date`;
+      const byCode = Object.fromEntries(rows.map((r) => [r.period_code, r.s]));
+      expect(byCode[ym(now)]).toBe("open");
+      expect(byCode[ym(next)]).toBe("future");
+      await fiscal.fetchFiscalPeriods(); // idempotent
+      const [{ n }] = await admin`SELECT count(*)::int AS n FROM fiscal_periods WHERE company_id = ${companyUuid} AND period_code = ${ym(now)}`;
+      expect(n).toBe(1);
+    });
+
+    it("sets, carries forward and protects a period's exchange rates", async () => {
+      asRole("Admin");
+      const jan = await makePeriod({ startDate: "2025-01-01", endDate: "2025-01-31" });
+      const feb = await makePeriod({ startDate: "2025-02-01", endDate: "2025-02-28" });
+      const janId = jan.period.id ?? jan.period._id;
+      const febId = feb.period.id ?? feb.period._id;
+      expect((await fiscal.savePeriodRate(janId, "usd", 129.5)).success).toBe(true);
+      expect((await fiscal.savePeriodRate(janId, "US", 1)).success).toBe(false);
+      expect((await fiscal.savePeriodRate(janId, "EUR", 0)).success).toBe(false);
+      expect((await fiscal.carryForwardRates(febId)).success).toBe(true);
+      const febRates = await fiscal.fetchPeriodRates(febId);
+      expect(febRates.rates).toEqual([expect.objectContaining({ currency: "USD", rate: 129.5, source: "carried forward" })]);
+
+      await admin`UPDATE fiscal_periods SET status = 'locked', closed_at = now(), locked_at = now() WHERE id = ${janId}::uuid`;
+      expect((await fiscal.savePeriodRate(janId, "USD", 130)).success).toBe(false);
     });
   });
 });

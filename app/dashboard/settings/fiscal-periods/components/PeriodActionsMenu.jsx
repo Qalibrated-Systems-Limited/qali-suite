@@ -11,6 +11,7 @@ import {
   BarChart3,
   AlertCircle,
   CheckCircle2,
+  Coins,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -37,11 +38,13 @@ import {
   lockFiscalPeriod,
   calculatePeriodStatistics,
 } from "@/app/db/actions/fiscal-period-actions";
+import PeriodRatesDialog from "./PeriodRatesDialog";
 
 export default function PeriodActionsMenu({ period }) {
   const [showReopenDialog, setShowReopenDialog] = useState(false);
   const [showLockDialog, setShowLockDialog] = useState(false);
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
+  const [showRates, setShowRates] = useState(false);
   const [reason, setReason] = useState("");
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState("");
@@ -64,7 +67,7 @@ export default function PeriodActionsMenu({ period }) {
   const handleOpen = () => {
     clearMessages();
     startTransition(async () => {
-      const result = await openFiscalPeriod(period._id);
+      const result = await openFiscalPeriod((period.id ?? period._id));
 
       if (result.success) {
         setSuccess(`${period.periodName} is now open.`);
@@ -77,7 +80,7 @@ export default function PeriodActionsMenu({ period }) {
   const handleClose = () => {
     clearMessages();
     startTransition(async () => {
-      const result = await closeFiscalPeriod(period._id);
+      const result = await closeFiscalPeriod((period.id ?? period._id));
 
       if (result.success) {
         setSuccess(`${period.periodName} has been closed.`);
@@ -99,7 +102,7 @@ export default function PeriodActionsMenu({ period }) {
 
     clearMessages();
     startTransition(async () => {
-      const result = await reopenFiscalPeriod(period._id, reason);
+      const result = await reopenFiscalPeriod((period.id ?? period._id), reason);
 
       if (result.success) {
         setSuccess(`${period.periodName} has been reopened.`);
@@ -117,7 +120,7 @@ export default function PeriodActionsMenu({ period }) {
   const handleLock = () => {
     clearMessages();
     startTransition(async () => {
-      const result = await lockFiscalPeriod(period._id, reason || "Period locked by administrator");
+      const result = await lockFiscalPeriod((period.id ?? period._id), reason || "Period locked by administrator");
 
       if (result.success) {
         setSuccess(`${period.periodName} has been permanently locked.`);
@@ -135,7 +138,7 @@ export default function PeriodActionsMenu({ period }) {
   const handleCalculateStats = () => {
     clearMessages();
     startTransition(async () => {
-      const result = await calculatePeriodStatistics(period._id);
+      const result = await calculatePeriodStatistics((period.id ?? period._id));
 
       if (!result.success) {
         setError(result.error);
@@ -251,8 +254,15 @@ export default function PeriodActionsMenu({ period }) {
               No actions for a {period.status} period
             </DropdownMenuItem>
           )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={() => setShowRates(true)}>
+            <Coins className="h-4 w-4 mr-2" />
+            Exchange rates
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <PeriodRatesDialog period={period} open={showRates} onOpenChange={setShowRates} />
 
       {/* Close Confirmation Dialog */}
       <Dialog open={showCloseConfirm} onOpenChange={(open) => { setShowCloseConfirm(open); if (!open) clearMessages(); }}>

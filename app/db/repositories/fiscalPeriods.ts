@@ -299,7 +299,10 @@ export async function createYearPeriods(
       VALUES (${companyId}::uuid, ${year}, ${month}, ${name}, ${code},
               ${startDate.toISOString().slice(0, 10)}::date,
               ${endDate.toISOString().slice(0, 10)}::date,
-              'open'::fiscal_period_status)
+              -- A month that has not begun is FUTURE; it opens by itself
+              -- the day it starts (openArrivedPeriods, nightly).
+              (CASE WHEN ${startDate.toISOString().slice(0, 10)}::date > CURRENT_DATE
+                    THEN 'future' ELSE 'open' END)::fiscal_period_status)
       ON CONFLICT DO NOTHING
       RETURNING *
     `)) as unknown as Array<Record<string, unknown>>;
@@ -451,6 +454,22 @@ export async function closePeriod(
   if (period.status !== "open") {
     throw new Error(`Cannot close a period that is ${period.status}.`);
   }
+  // A month is closed once it is over, and in order: never one that is still
+  // running, nor one while an earlier month is still open.
+  const [timing] = (await tx.execute(sql`
+    SELECT (end_date >= CURRENT_DATE) AS running,
+           to_char(end_date, 'DD Mon YYYY') AS ends,
+           (SELECT period_name FROM fiscal_periods e
+             WHERE e.company_id = p.company_id AND e.end_date < p.start_date AND e.status = 'open'
+             ORDER BY e.start_date LIMIT 1) AS earlier_open
+      FROM fiscal_periods p WHERE p.id = ${periodId}::uuid
+  `)) as unknown as Array<{ running: boolean; ends: string; earlier_open: string | null }>;
+  if (timing?.running) {
+    throw new Error(`${period.periodName} has not ended yet (it ends ${timing.ends}). Close it once the month is over.`);
+  }
+  if (timing?.earlier_open) {
+    throw new Error(`Close ${timing.earlier_open} first: periods are closed in order.`);
+  }
 
   const summary = await getPeriodSummary(tx, periodId);
   if (summary.draftEntries > 0) {
@@ -600,4 +619,108 @@ export async function lockPeriod(
     RETURNING *
   `)) as unknown as Array<Record<string, unknown>>;
   return shape(row);
+}
+
+
+// ── Rolling monthly periods (fiscal periods are kept up to date) ─────────────
+
+/**
+ * Make sure every company has this month and the next as periods, so posting
+ * never finds a missing month. Idempotent. Runs nightly with the opening sweep
+ * (/api/cron/open-fiscal-periods) and when the periods page loads.
+ *
+ * Takes an executor so the cron can run it on the privileged connection for
+ * every company, and a tenant transaction can run it for its own.
+ */
+export async function ensureRollingMonths(db: Pick<Tx, "execute">, companyId: string | null = null) {
+  const rows = (await db.execute(sql`
+    WITH months AS (
+      SELECT date_trunc('month', CURRENT_DATE)::date + make_interval(months => n) AS start_date
+        FROM generate_series(0, 1) AS n
+    )
+    INSERT INTO fiscal_periods (company_id, year, month, period_name, period_code, start_date, end_date, status)
+    SELECT c.id,
+           extract(year FROM m.start_date)::int,
+           extract(month FROM m.start_date)::int,
+           trim(to_char(m.start_date, 'FMMonth')) || ' ' || to_char(m.start_date, 'YYYY'),
+           to_char(m.start_date, 'YYYY-MM'),
+           m.start_date::date,
+           (m.start_date + interval '1 month - 1 day')::date,
+           (CASE WHEN m.start_date::date > CURRENT_DATE THEN 'future' ELSE 'open' END)::fiscal_period_status
+      FROM companies c CROSS JOIN months m
+     WHERE (${companyId}::uuid IS NULL OR c.id = ${companyId}::uuid)
+       -- Only companies that keep monthly periods (quarterly ones are left alone).
+       AND NOT EXISTS (SELECT 1 FROM fiscal_periods q WHERE q.company_id = c.id AND q.period_code LIKE '%-Q%')
+    ON CONFLICT DO NOTHING
+    RETURNING id
+  `)) as unknown as Array<{ id: string }>;
+  return { created: rows.length };
+}
+
+// ── Exchange rates for a period ──────────────────────────────────────────────
+
+export interface PeriodRate {
+  currency: string;
+  rate: number;
+  source: string;
+  setByName: string;
+  updatedAt: string;
+}
+
+/** The rates set for a period: units of the company's base currency per 1 unit. */
+export async function listPeriodRates(tx: Tx, periodId: string): Promise<PeriodRate[]> {
+  const rows = (await tx.execute(sql`
+    SELECT currency, rate::float8 AS rate, source, set_by_name AS "setByName", updated_at AS "updatedAt"
+      FROM fiscal_period_exchange_rates WHERE period_id = ${periodId}::uuid ORDER BY currency
+  `)) as unknown as Array<Omit<PeriodRate, "updatedAt"> & { updatedAt: unknown }>;
+  return rows.map((r) => ({ ...r, updatedAt: r.updatedAt instanceof Date ? r.updatedAt.toISOString() : String(r.updatedAt) }));
+}
+
+export async function setPeriodRate(
+  tx: Tx,
+  input: { companyId: string; periodId: string; currency: string; rate: number; source?: string; byName: string },
+) {
+  const period = await getPeriod(tx, input.periodId);
+  if (!period) throw new Error("Fiscal period not found");
+  if (period.status === "locked") throw new Error(`${period.periodName} is locked; its rates cannot change.`);
+  await tx.execute(sql`
+    INSERT INTO fiscal_period_exchange_rates (company_id, period_id, currency, rate, source, set_by_name)
+    VALUES (${input.companyId}::uuid, ${input.periodId}::uuid, ${input.currency}, ${input.rate}, ${input.source ?? "manual"}, ${input.byName})
+    ON CONFLICT (period_id, currency) DO UPDATE
+      SET rate = EXCLUDED.rate, source = EXCLUDED.source, set_by_name = EXCLUDED.set_by_name, updated_at = now()
+  `);
+}
+
+export async function removePeriodRate(tx: Tx, periodId: string, currency: string) {
+  const period = await getPeriod(tx, periodId);
+  if (period?.status === "locked") throw new Error(`${period.periodName} is locked; its rates cannot change.`);
+  await tx.execute(sql`DELETE FROM fiscal_period_exchange_rates WHERE period_id = ${periodId}::uuid AND currency = ${currency}`);
+}
+
+/** Start a period with the previous period's rates, where it has none yet. */
+export async function copyPreviousRates(tx: Tx, companyId: string, periodId: string, byName: string) {
+  const rows = (await tx.execute(sql`
+    INSERT INTO fiscal_period_exchange_rates (company_id, period_id, currency, rate, source, set_by_name)
+    SELECT ${companyId}::uuid, ${periodId}::uuid, r.currency, r.rate, 'carried forward', ${byName}
+      FROM fiscal_period_exchange_rates r
+     WHERE r.period_id = (
+       SELECT prev.id FROM fiscal_periods prev, fiscal_periods cur
+        WHERE cur.id = ${periodId}::uuid AND prev.company_id = cur.company_id AND prev.end_date < cur.start_date
+          AND EXISTS (SELECT 1 FROM fiscal_period_exchange_rates x WHERE x.period_id = prev.id)
+        ORDER BY prev.start_date DESC LIMIT 1)
+    ON CONFLICT (period_id, currency) DO NOTHING
+    RETURNING currency
+  `)) as unknown as Array<{ currency: string }>;
+  return rows.length;
+}
+
+/** The rate to use on a date: the period it falls in, else the latest earlier one. */
+export async function rateOn(tx: Tx, date: string, currency: string): Promise<number | null> {
+  const [r] = (await tx.execute(sql`
+    SELECT x.rate::float8 AS rate
+      FROM fiscal_period_exchange_rates x JOIN fiscal_periods p ON p.id = x.period_id
+     WHERE x.currency = ${currency} AND p.start_date <= ${date}::date
+     ORDER BY p.start_date DESC LIMIT 1
+  `)) as unknown as Array<{ rate: number }>;
+  return r ? r.rate : null;
 }

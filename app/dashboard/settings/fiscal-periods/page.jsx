@@ -259,7 +259,7 @@ function PeriodsTable({ periods, canManage }) {
         <tbody className="divide-y">
           {periods.map((period) => (
             <tr
-              key={period._id}
+              key={period.id ?? period._id}
               className="hover:bg-muted/50 transition-colors"
             >
               <td className="px-4 py-3">
@@ -315,7 +315,7 @@ function PeriodsCards({ periods, canManage }) {
     <div className="md:hidden space-y-3">
       {periods.map((period) => (
         <div
-          key={period._id}
+          key={period.id ?? period._id}
           className="rounded-lg border bg-card p-4 hover:bg-muted/50 transition-colors"
         >
           <div className="flex items-start justify-between gap-4">

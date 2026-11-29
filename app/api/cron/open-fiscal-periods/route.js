@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { safeErrorMessage } from "@/lib/safe-error";
 import { privilegedDb } from "@/app/db/provisioning";
-import { openArrivedPeriods } from "@/app/db/repositories/fiscalPeriods";
+import { openArrivedPeriods, ensureRollingMonths } from "@/app/db/repositories/fiscalPeriods";
 
 /**
  * A fiscal period opens when it begins — nightly, for every tenant.
@@ -52,9 +52,12 @@ export async function GET(request) {
     // this route can hand it the privileged connection and still run the
     // statement the repository owns, instead of keeping a second copy here
     // that could drift from it.
+    // Every company keeps this month and next as periods, then any that have
+    // started are opened.
+    const rolled = await ensureRollingMonths(privilegedDb());
     const result = await openArrivedPeriods(privilegedDb());
 
-    return NextResponse.json({ ok: true, ...result });
+    return NextResponse.json({ ok: true, ...result, monthsCreated: rolled.created });
   } catch (err) {
     console.error("[cron/open-fiscal-periods] failed:", err);
     return NextResponse.json(

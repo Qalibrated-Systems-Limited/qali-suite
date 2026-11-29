@@ -72,3 +72,4 @@ export * from "./networkAccess";
 export * from "./reportDefinitions";
 export * from "./inventoryDocuments";
 export * from "./pushSubscriptions";
+export * from "./fiscalPeriodRates";

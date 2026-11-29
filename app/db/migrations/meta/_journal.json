@@ -1072,6 +1072,13 @@
       "when": 1795964018193,
       "tag": "20261129T145338_every_company_has_the_permanent_departmental_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1795976203131,
+      "tag": "20261129T181643_each_fiscal_period_carries_its_exchange_rates",
+      "breakpoints": true
     }
   ]
 }

@@ -51,9 +51,12 @@ export async function fetchFiscalPeriods(
   filters: { year?: number; status?: string } = {},
 ): Promise<Result<{ periods?: periods.FiscalPeriodRow[] }>> {
   try {
-    const rows = await withAuthorizedTenant([], (tx) =>
-      periods.listPeriods(tx, filters),
-    );
+    const rows = await withAuthorizedTenant([], async (tx, { companyId }) => {
+      // Keep this month and next present, so no one finds a missing period.
+      await periods.ensureRollingMonths(tx, companyId);
+      await periods.openArrivedPeriods(tx);
+      return periods.listPeriods(tx, filters);
+    });
     return { success: true, periods: rows };
   } catch (e) {
     return fail(e, "Could not load the fiscal periods.");
@@ -278,5 +281,57 @@ export async function lockFiscalPeriod(periodId: string, reason?: string) {
     return { success: true, period };
   } catch (e) {
     return fail(e, "Could not lock the fiscal period.");
+  }
+}
+
+
+// ── Exchange rates per period ────────────────────────────────────────────────
+
+export async function fetchPeriodRates(periodId: string) {
+  try {
+    const rates = await withAuthorizedTenant([], (tx) => periods.listPeriodRates(tx, periodId));
+    return { success: true, rates };
+  } catch (e) {
+    return fail(e, "Could not load the exchange rates.");
+  }
+}
+
+export async function savePeriodRate(periodId: string, currency: string, rate: number) {
+  const cur = String(currency ?? "").trim().toUpperCase();
+  const r = Number(rate);
+  if (!/^[A-Z]{3}$/.test(cur)) return { success: false, error: "Use a three-letter currency code, e.g. USD." };
+  if (!(r > 0)) return { success: false, error: "Enter a rate above zero." };
+  try {
+    await withAuthorizedTenant(MANAGE_ROLES, (tx, { user, companyId }) =>
+      periods.setPeriodRate(tx, { companyId, periodId, currency: cur, rate: r, byName: user.name || "Finance" }),
+    );
+    refresh(periodId);
+    return { success: true, message: `${cur} rate saved` };
+  } catch (e) {
+    return fail(e, "Could not save the rate.");
+  }
+}
+
+export async function deletePeriodRate(periodId: string, currency: string) {
+  try {
+    await withAuthorizedTenant(MANAGE_ROLES, (tx) => periods.removePeriodRate(tx, periodId, String(currency)));
+    refresh(periodId);
+    return { success: true, message: `${currency} rate removed` };
+  } catch (e) {
+    return fail(e, "Could not remove the rate.");
+  }
+}
+
+export async function carryForwardRates(periodId: string) {
+  try {
+    const n = await withAuthorizedTenant(MANAGE_ROLES, (tx, { user, companyId }) =>
+      periods.copyPreviousRates(tx, companyId, periodId, user.name || "Finance"),
+    );
+    refresh(periodId);
+    return n
+      ? { success: true, message: `${n} rate${n === 1 ? "" : "s"} carried forward from the previous month` }
+      : { success: false, error: "The previous months have no rates to carry forward." };
+  } catch (e) {
+    return fail(e, "Could not carry the rates forward.");
   }
 }
