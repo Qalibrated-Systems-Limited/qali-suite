@@ -804,39 +804,64 @@ Check one by hand before trusting the schedule:
 
 A backup you have never restored is not a backup.
 
-```bash
-sudo -u postgres mkdir -p /var/backups/qalisuite
-cat > /usr/local/bin/qalisuite-backup <<'EOF'
-#!/bin/bash
-set -euo pipefail
-STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-DEST=/var/backups/qalisuite
-# -Fc is the custom format: compressed, and restorable table-by-table.
-pg_dump -Fc qalisuite > "$DEST/qalisuite-$STAMP.dump"
-# Keep 14 dailies.
-find "$DEST" -name 'qalisuite-*.dump' -mtime +14 -delete
-EOF
-chmod +x /usr/local/bin/qalisuite-backup
-```
+`deploy/backup.sh` does the whole job and `deploy/setup-cron.sh` schedules it
+(nightly at 23:30 UTC, plus a check every five minutes for **Back up now** in
+Settings → Backups). Each run:
 
-As root, add to `/etc/cron.d/qalisuite-backup`:
+1. dumps the whole database (`pg_dump`, custom format, compressed);
+2. verifies the dump by reading it back (`pg_restore --list`);
+3. encrypts it with AES-256 when `BACKUP_PASSPHRASE` is set;
+4. records a SHA-256 checksum beside it;
+5. copies it off the server when `BACKUP_RCLONE_REMOTE` is set;
+6. keeps 14 daily, 8 weekly (Sunday) and 12 monthly (1st) copies;
+7. writes the result to `backup_runs`, which Settings → Backups shows;
+8. purges audit-log events older than each company's retention.
 
-```cron
-0 1 * * * postgres /usr/local/bin/qalisuite-backup
-```
-
-**Copy the dumps off the box** — a backup on the same disk as the database
-survives nothing that matters. `rclone`, `restic` or `aws s3 cp` to remote
-storage, nightly.
-
-### Restore drill (do this once, on a scratch database)
+One-time setup:
 
 ```bash
-sudo -u postgres createdb qalisuite_restore_test
-sudo -u postgres pg_restore -d qalisuite_restore_test /var/backups/qalisuite/qalisuite-XXXX.dump
-sudo -u postgres psql -d qalisuite_restore_test -c "SELECT count(*) FROM companies;"
-sudo -u postgres dropdb qalisuite_restore_test
+sudo apt-get install -y postgresql-client rclone   # pg_dump/pg_restore; rclone is optional
+openssl rand -base64 32                            # put in .env as BACKUP_PASSPHRASE
+nano /opt/qalisuite/.env                           # BACKUP_PASSPHRASE=…  BACKUP_RCLONE_REMOTE=… (optional)
+bash /opt/qalisuite/deploy/setup-cron.sh /opt/qalisuite
+bash /opt/qalisuite/deploy/backup.sh /opt/qalisuite   # first backup now
 ```
+
+**Keep a copy of `BACKUP_PASSPHRASE` off the server** (a password manager).
+Without it, encrypted backups cannot be restored.
+
+**Copy the backups off the box.** A backup on the same disk as the database
+survives nothing that matters. Configure a remote once with `rclone config`
+(Backblaze B2, Google Drive, S3…) and set `BACKUP_RCLONE_REMOTE`, e.g.
+`b2:qalisuite-backups`.
+
+If you set up the older `/etc/cron.d/qalisuite-backup` job by hand, remove it
+so backups do not run twice: `sudo rm /etc/cron.d/qalisuite-backup`.
+
+### Restore drill (do this every few months)
+
+`deploy/restore.sh` checks the checksum, decrypts, restores into a **new**
+database (it refuses an existing name) and repairs the few triggers a plain
+`pg_restore` cannot create:
+
+```bash
+bash /opt/qalisuite/deploy/restore.sh /var/backups/qalisuite/qalisuite-YYYYmmdd-HHMMSS.dump.enc qalisuite_restore_test
+sudo -u postgres dropdb qalisuite_restore_test   # when you have looked
+```
+
+To recover for real, restore into a new database, check it, then point
+`DATABASE_URL` and `DIRECT_DATABASE_URL` at it and restart the app.
+
+### Audit log
+
+Every create, change and delete in every module is written to `audit_events`
+by a database trigger, with the person who did it; sign-ins, failed sign-ins,
+exports and backups are recorded by the app. The log is append-only (the app
+role can only read it; a trigger refuses edits and deletes) and shown in
+Settings → Audit log. Retention is per company (default 7 years), applied by
+the nightly backup job. A table added by a later migration gets the trigger
+automatically; if the migration role is not a superuser, run
+`SELECT audit_attach_all();` after migrating.
 
 ---
 

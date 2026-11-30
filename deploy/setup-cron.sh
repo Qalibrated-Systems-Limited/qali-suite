@@ -50,7 +50,7 @@ chmod 700 "$RUNNER"
 
 echo "==> Installing crontab (replacing any previous QaliSuite entries)"
 # Drop our own lines only, so anything else in the user's crontab survives.
-( crontab -l 2>/dev/null | grep -v "run-cron.sh" | grep -v "/api/cron/" || true ) > /tmp/qs-cron.$$
+( crontab -l 2>/dev/null | grep -v "run-cron.sh" | grep -v "/api/cron/" | grep -v "deploy/backup.sh" || true ) > /tmp/qs-cron.$$
 
 cat >> /tmp/qs-cron.$$ <<EOF
 # ── QaliSuite scheduled jobs ────────────────────────────────────────────────
@@ -69,6 +69,12 @@ cat >> /tmp/qs-cron.$$ <<EOF
 # meets a period that is open rather than one still marked `future`. One
 # UPDATE across every tenant, so 60s is generous. See 0106.
 15 0 * * * $RUNNER open-fiscal-periods 60 >> $LOG 2>&1
+# Database backup — nightly 23:30 UTC (02:30 EAT): verified, encrypted when
+# BACKUP_PASSPHRASE is set, off-site when BACKUP_RCLONE_REMOTE is set; also
+# purges audit events past their retention. See deploy/backup.sh.
+30 23 * * * bash $APP_DIR/deploy/backup.sh $APP_DIR >> $LOG 2>&1
+# "Back up now" from Settings → Backups — checked every five minutes.
+*/5 * * * * bash $APP_DIR/deploy/backup.sh $APP_DIR --if-requested >> $LOG 2>&1
 EOF
 
 crontab /tmp/qs-cron.$$
@@ -77,6 +83,12 @@ rm -f /tmp/qs-cron.$$
 echo "==> Ensuring log file exists (needs sudo)"
 sudo touch "$LOG" && sudo chown "$(id -u):$(id -g)" "$LOG" || \
   echo "    Could not create $LOG — create it manually, or cron output is lost."
+
+echo "==> Backup folder /var/backups/qalisuite (needs sudo)"
+sudo mkdir -p /var/backups/qalisuite && sudo chown "$(id -u):$(id -g)" /var/backups/qalisuite && sudo chmod 700 /var/backups/qalisuite || \
+  echo "    Could not create /var/backups/qalisuite — backups will fail until it exists."
+command -v pg_dump >/dev/null || echo "    pg_dump is not installed — run: sudo apt-get install -y postgresql-client"
+grep -q '^BACKUP_PASSPHRASE=.\+' "$ENV_FILE" || echo "    BACKUP_PASSPHRASE is not set in $ENV_FILE — backups will NOT be encrypted."
 
 echo "==> Installing logrotate rule (needs sudo)"
 sudo tee /etc/logrotate.d/qalisuite-cron >/dev/null <<EOF || true
@@ -92,7 +104,7 @@ EOF
 
 echo ""
 echo "==> Installed:"
-crontab -l | grep -E "run-cron.sh" | sed 's/^/    /'
+crontab -l | grep -E "run-cron.sh|backup.sh" | sed 's/^/    /'
 
 echo ""
 echo "==> Smoke test (should print JSON, not a 401):"

@@ -59,6 +59,8 @@ import {
   Ruler,
   Scale,
   Plus,
+  History,
+  DatabaseBackup,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -1017,6 +1019,20 @@ export const getNavigationGroups = (user) => {
         label: "Remote access",
         id: "remote-access",
         href: "/dashboard/settings/remote-access",
+        hidden: !can(user, "admin.manage"),
+      },
+      {
+        icon: History,
+        label: "Audit log",
+        id: "audit-log",
+        href: "/dashboard/settings/audit-log",
+        hidden: !can(user, "admin.manage"),
+      },
+      {
+        icon: DatabaseBackup,
+        label: "Backups",
+        id: "backups",
+        href: "/dashboard/settings/backups",
         hidden: !can(user, "admin.manage"),
       },
       {

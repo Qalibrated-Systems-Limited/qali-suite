@@ -129,6 +129,7 @@ async function setupPostgresRole() {
       await tx.unsafe(`GRANT USAGE ON SCHEMA public TO ${PG_TEST_ROLE}`);
       await tx.unsafe(`GRANT ALL ON ALL TABLES IN SCHEMA public TO ${PG_TEST_ROLE}`);
       await tx.unsafe(`GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO ${PG_TEST_ROLE}`);
+      await tx.unsafe(`GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO ${PG_TEST_ROLE}`);
     });
 
     /**

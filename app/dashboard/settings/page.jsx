@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { Building2, Users, ShieldCheck, KeyRound, UserCog, KeySquare, Plug, Briefcase, Landmark, Lock, Wifi, ListChecks, Mail } from "lucide-react";
+import { Building2, Users, ShieldCheck, KeyRound, UserCog, KeySquare, Plug, Briefcase, Landmark, Lock, Wifi, ListChecks, Mail, History, DatabaseBackup } from "lucide-react";
 import { auth } from "@/auth";
 import { can } from "@/lib/capabilities";
 import { planIncludes } from "@/lib/plans";
@@ -70,6 +70,27 @@ export default async function SettingsPage({ searchParams }) {
           />
         )}
       </SettingsSection>
+
+      {can(session.user, "admin.manage") && (
+        <SettingsSection title="Audit & Backups">
+          <SettingsCard
+            href="/dashboard/settings/audit-log"
+            icon={History}
+            iconColor="text-indigo-500"
+            iconBg="bg-indigo-500/10"
+            title="Audit log"
+            description="Who did what and when — every record created, changed or deleted, sign-ins and exports"
+          />
+          <SettingsCard
+            href="/dashboard/settings/backups"
+            icon={DatabaseBackup}
+            iconColor="text-emerald-500"
+            iconBg="bg-emerald-500/10"
+            title="Backups"
+            description="Nightly encrypted backups, their status and history, and a backup on demand"
+          />
+        </SettingsSection>
+      )}
 
       <SettingsSection title="Security & Access">
         {can(session.user, "admin.manage") && (

@@ -360,6 +360,12 @@ const KEEP = new Set([
    * and kept on the other from the moment they existed.
    */
   "kpis",
+  /*
+   * THE AUDIT TRAIL OUTLIVES A RESET. It is append-only (a trigger refuses
+   * deletes), and a reset is exactly the kind of event it exists to record —
+   * every row the reset removes is written to it as a delete.
+   */
+  "audit_events",
 ]);
 
 /**

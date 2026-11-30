@@ -129,12 +129,24 @@ export const { auth, signIn, signOut, handlers, unstable_update } = NextAuth({
         if (parsedCredentials.success) {
           const { email, password } = parsedCredentials.data;
           const user = await getUser(email);
-          if (!user) return null;
+          const failed = async (why: string) => {
+            const { noteAudit } = await import("@/app/db/audit");
+            await noteAudit({
+              action: "sign_in_failed",
+              entityTable: "users",
+              entityId: user?.id ? String(user.id) : null,
+              summary: `${email.toLowerCase()} — ${why}`,
+              companyId: user?.homeCompanyId ? String(user.homeCompanyId) : null,
+              actorId: user?.id ? String(user.id) : null,
+            });
+            return null;
+          };
+          if (!user) return failed("no such account");
 
           // Deactivated users cannot start a new session. (The Google
           // OAuth path also enforces this in the signIn callback.)
           // Postgres stores this lowercase, with a CHECK — 0036.
-          if (user.status !== "active") return null;
+          if (user.status !== "active") return failed("account is not active");
 
           // Note: we used to early-reject `authProvider === "google"`
           // here. Removed because (a) it forced Google-signed-up users
@@ -195,11 +207,29 @@ export const { auth, signIn, signOut, handlers, unstable_update } = NextAuth({
               tokenVersion: user.tokenVersion ?? 0,
             } as UserType;
           }
+          return failed("wrong password");
         }
         return null;
       },
     }),
   ],
+  events: {
+    // Fires once a sign-in has succeeded, for every provider.
+    async signIn({ user, account }) {
+      const { noteAudit } = await import("@/app/db/audit");
+      const email = user?.email?.toLowerCase() ?? "";
+      const found = email ? await findUserForSignIn(email).catch(() => null) : null;
+      const id = (found as { id?: string } | null)?.id ?? (user?.id ? String(user.id) : null);
+      await noteAudit({
+        action: "sign_in",
+        entityTable: "users",
+        entityId: id,
+        summary: `${email} signed in with ${account?.provider === "google" ? "Google" : "a password"}`,
+        companyId: (found as { homeCompanyId?: string | null } | null)?.homeCompanyId ?? null,
+        actorId: id,
+      });
+    },
+  },
   callbacks: {
     ...authConfig.callbacks,
     async signIn({ user, account }) {

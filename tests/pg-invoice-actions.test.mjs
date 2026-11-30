@@ -793,7 +793,7 @@ suite("invoice actions (end to end)", () => {
       await tx`UPDATE accounts SET system_account = NULL WHERE account_code = '2300'`;
       await tx`
         INSERT INTO accounts (id, company_id, account_code, account_name, account_type, system_account)
-        VALUES (${vatId}, ${companyUuid}, '2310', 'VAT Output', 'liability', 'vat_output')
+        VALUES (${vatId}, ${companyUuid}, '2310', 'VAT Output (new)', 'liability', 'vat_output')
       `;
     });
 
