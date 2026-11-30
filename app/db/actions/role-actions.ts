@@ -1,5 +1,7 @@
 "use server";
 
+import { sql } from "drizzle-orm";
+
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { withAuthorizedTenant } from "../tenant";
@@ -14,9 +16,25 @@ const ADMIN = ADMIN_ROLES as unknown as string[];
 
 /** Read the tenant's custom roles. Open to anyone who can see settings. */
 export async function getCustomRoles() {
-  return withAuthorizedTenant([], (tx, { companyId }) =>
-    repo.listCustomRoles(tx, companyId),
-  );
+  return withAuthorizedTenant([], async (tx, { companyId }) => {
+    // The permanent roles (Technician, Inspector…) were only added when the
+    // roles page was opened, so a company that never opened it could not
+    // pick them when adding or inviting someone. Best-effort: a role that
+    // may not write simply reads what is there.
+    try {
+      await tx.execute(sql`SAVEPOINT ensure_roles`);
+      await repo.ensureStandardRoles(tx, companyId);
+      await tx.execute(sql`RELEASE SAVEPOINT ensure_roles`);
+    } catch {
+      await tx.execute(sql`ROLLBACK TO SAVEPOINT ensure_roles`);
+    }
+    return repo.listCustomRoles(tx, companyId);
+  });
+}
+
+/** Roles a person can be given here: the active custom and permanent roles. */
+export async function getAssignableCustomRoles() {
+  return (await getCustomRoles()).filter((r) => r.isActive !== false);
 }
 
 const roleSchema = z.object({

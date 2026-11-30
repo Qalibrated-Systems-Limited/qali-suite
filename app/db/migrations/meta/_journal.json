@@ -1100,6 +1100,13 @@
       "when": 1795982653889,
       "tag": "20261129T200413_each_company_numbers_its_accounts_in_one_series",
       "breakpoints": true
+    },
+    {
+      "idx": 157,
+      "version": "7",
+      "when": 1796029852985,
+      "tag": "20261130T091052_invites_may_name_a_company_role",
+      "breakpoints": true
     }
   ]
 }

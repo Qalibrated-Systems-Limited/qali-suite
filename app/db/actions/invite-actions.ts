@@ -6,13 +6,7 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { withAuthorizedTenant } from "../tenant";
 import { ADMIN_ROLES } from "@/lib/utils/role-gates";
-// The canonical role list, from lib/utils.js — which is what
-// lib/utils/role-gates.js already names as the source of truth, and what
-// the user and invite SCREENS already import. This action was the outlier,
-// reaching into the mongoose model for a plain exported array and dragging
-// mongoose into the module graph as a side effect. The two lists are
-// identical, so validation is unchanged.
-import { userRoles } from "@/lib/utils";
+import { isAssignableRole } from "../repositories/customRoles";
 import * as invitesRepo from "../repositories/invites";
 import {
   findAcceptableInvite,
@@ -118,7 +112,9 @@ async function deliverInvite(input: {
 
 const inviteSchema = z.object({
   email: z.string().email("A valid email is required"),
-  role: z.enum(userRoles as [string, ...string[]]),
+  // A built-in role or one of this company's roles (Technician, Inspector…),
+  // checked against the company inside the action.
+  role: z.string().trim().min(1, "Pick a role"),
   partyId: z.string().optional().nullable(),
 });
 
@@ -144,6 +140,9 @@ export async function sendInvitePg(
     return await withAuthorizedTenant(
       [...ADMIN_ROLES],
       async (tx, { user, companyId }) => {
+        if (!(await isAssignableRole(tx, d.role))) {
+          return { success: false as const, error: `"${d.role}" is not a role in this company.` };
+        }
         // SuperAdmin is platform authority, granted only by a SuperAdmin.
         if (String(d.role) === "SuperAdmin" && user.role !== "SuperAdmin") {
           return { success: false as const, error: "Only a SuperAdmin can invite a SuperAdmin." };

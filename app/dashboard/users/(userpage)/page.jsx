@@ -1,3 +1,4 @@
+import { getAssignableCustomRoles } from "@/app/db/actions/role-actions";
 import { Suspense } from "react";
 import { FormBanner } from "@/components/ui/form-banner";
 import {
@@ -124,7 +125,7 @@ async function UsersPage(props) {
             Manage user accounts and permissions
           </p>
         </div>
-        <InviteUserDialog isSuperAdmin={isSuperAdmin} />
+        <InviteUserDialog isSuperAdmin={isSuperAdmin} customRoles={await getAssignableCustomRoles()} />
       </div>
 
       {/* Four figures the page never showed: `getUserStats` returns

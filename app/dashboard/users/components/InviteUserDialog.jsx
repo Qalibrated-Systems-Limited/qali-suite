@@ -37,7 +37,7 @@ import {
 import { sendInvitePg } from "@/app/db/actions/invite-actions";
 import { userRolesMapping, cn } from "@/lib/utils";
 
-export default function InviteUserDialog({ isSuperAdmin = false }) {
+export default function InviteUserDialog({ isSuperAdmin = false, customRoles = [] }) {
   const [open, setOpen] = useState(false);
   const [state, dispatch, isPending] = useActionState(sendInvitePg, {});
 
@@ -48,11 +48,23 @@ export default function InviteUserDialog({ isSuperAdmin = false }) {
   const [rolePopoverOpen, setRolePopoverOpen] = useState(false);
 
   // Filter roles: Admin can't invite Admin/SuperAdmin
-  const availableRoles = isSuperAdmin
-    ? userRolesMapping
-    : userRolesMapping.filter(
-        (r) => r.value !== "SuperAdmin" && r.value !== "Admin"
-      );
+  // Built-in roles, then this company's permanent and custom roles
+  // (Technician, Inspector, Technical Manager…), each once.
+  const seen = new Set();
+  const availableRoles = [
+    ...(isSuperAdmin
+      ? userRolesMapping
+      : userRolesMapping.filter((r) => r.value !== "SuperAdmin" && r.value !== "Admin")),
+    ...customRoles.map((r) => ({
+      value: r.name,
+      label: `${r.name} - ${r.description || `acts as ${r.baseRole}`}`,
+    })),
+  ].filter((r) => {
+    const k = r.value.toLowerCase();
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 
   const selectedRole = availableRoles.find((r) => r.value === role);
 
