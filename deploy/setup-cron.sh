@@ -69,6 +69,8 @@ cat >> /tmp/qs-cron.$$ <<EOF
 # meets a period that is open rather than one still marked `future`. One
 # UPDATE across every tenant, so 60s is generous. See 0106.
 15 0 * * * $RUNNER open-fiscal-periods 60 >> $LOG 2>&1
+# Service desk: SLA alerts, client reminders and auto-close — every 15 minutes.
+*/15 * * * * $RUNNER service-desk 120 >> $LOG 2>&1
 # Database backup — nightly 23:30 UTC (02:30 EAT): verified, encrypted when
 # BACKUP_PASSPHRASE is set, off-site when BACKUP_RCLONE_REMOTE is set; also
 # purges audit events past their retention. See deploy/backup.sh.

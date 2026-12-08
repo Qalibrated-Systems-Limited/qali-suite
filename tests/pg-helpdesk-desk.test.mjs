@@ -50,7 +50,7 @@ suite("help desk essentials", () => {
   it("new tickets take the company's SLA policy, else the default", async () => {
     const before = await raise({ priority: "high" });
     const hrs = (t) => (new Date(t.resolutionDueAt) - new Date(t.createdAt)) / 3600_000;
-    expect(Math.round(hrs(before))).toBe(8);
+    expect(Math.round(hrs(before))).toBe(48); // P2 starting target: 2 days
     await inCo((tx) => repo.setSlaPolicy(tx, co, "high", 1, 3, "Desk"));
     const after = await raise({ priority: "high" });
     expect(Math.round(hrs(after))).toBe(3);

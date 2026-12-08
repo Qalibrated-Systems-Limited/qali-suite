@@ -56,16 +56,29 @@ const STATUS = {
   resolved: { label: "Resolved", variant: "green" },
   closed: { label: "Closed", variant: "default" },
   reopened: { label: "Reopened", variant: "amber" },
+  // Service desk (Technical → Service desk) stages:
+  triaged: { label: "Triaged", variant: "blue" },
+  on_hold_department: { label: "On hold — department", variant: "default" },
+  on_hold_quote: { label: "On hold — quote", variant: "default" },
+  on_hold_client: { label: "On hold — client", variant: "default" },
+  pending_review: { label: "Pending review", variant: "purple" },
+  pending_client: { label: "Pending client", variant: "purple" },
+  invoiced: { label: "Invoiced", variant: "green" },
+  closed_non_billable: { label: "Closed — non-billable", variant: "green" },
+  cancelled: { label: "Cancelled", variant: "default" },
 };
-const SOURCES = ["manual", "system", "crm", "safety", "scheduled"];
+const SOURCES = ["manual", "system", "crm", "safety", "scheduled", "email", "phone", "walk_in", "whatsapp", "portal", "technician"];
 export const TICKET_TYPES = {
   incident: "Incident",
   service_request: "Service request",
   question: "Question",
   problem: "Problem",
   complaint: "Complaint",
+  calibration: "Calibration",
+  inspection: "Inspection",
+  enquiry: "Enquiry",
 };
-const OPEN_STATES = ["new", "assigned", "in_progress", "pending", "escalated", "reopened"];
+const OPEN_STATES = ["new", "triaged", "assigned", "in_progress", "pending", "escalated", "reopened", "on_hold_department", "on_hold_quote", "on_hold_client", "pending_review", "pending_client"];
 const STATUS_FLOW = ["new", "assigned", "in_progress", "pending", "escalated", "resolved", "closed", "reopened"];
 const ESC_LEVELS = [
   { value: "Supervisor", label: "Supervisor" },
@@ -80,7 +93,7 @@ function pill(map, key) {
 
 // SLA colour for a ticket's resolution clock.
 function slaState(t) {
-  if (t.status === "resolved" || t.status === "closed") {
+  if (["resolved", "closed", "invoiced", "closed_non_billable", "cancelled", "pending_review", "pending_client"].includes(t.status)) {
     if (t.resolvedAt && t.resolutionDueAt && new Date(t.resolvedAt) > new Date(t.resolutionDueAt)) return { label: "Missed", variant: "red" };
     return { label: "Met", variant: "green" };
   }

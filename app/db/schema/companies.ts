@@ -166,6 +166,14 @@ export const companySettings = pgTable(
     fiscalYearStartMonth: integer("fiscal_year_start_month").notNull().default(1),
     /** lib/coa-series.js — 'standard' or 'cost_code'. */
     accountCodeSeries: text("account_code_series").notNull().default("standard"),
+    auditRetentionDays: integer("audit_retention_days").notNull().default(2555),
+    /** Service desk (lib/service-desk.js). */
+    sdTicketPrefix: text("sd_ticket_prefix").notNull().default("QSL-TKT"),
+    sdReminderBusinessDays: integer("sd_reminder_business_days").notNull().default(2),
+    sdAutocloseBusinessDays: integer("sd_autoclose_business_days").notNull().default(5),
+    sdSelfAssignMaxPriority: text("sd_self_assign_max_priority").notNull().default("medium"),
+    sdQuoteApprovalThreshold: numeric("sd_quote_approval_threshold", { precision: 18, scale: 2 }).notNull().default("100000"),
+    sdSupportEmail: text("sd_support_email").notNull().default(""),
 
     invoicePrefix: text("invoice_prefix").notNull().default("INV"),
     billPrefix: text("bill_prefix").notNull().default("BILL"),

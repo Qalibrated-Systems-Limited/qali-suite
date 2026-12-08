@@ -21,11 +21,13 @@ import { isUuid } from "./sqlHelpers";
  */
 
 /** Response / resolution windows, in hours, by priority. */
+// The service desk's starting targets (P1 1h/24h, P2 4h/2 days, P3 1 day/
+// 5 days, P4 2 days/as scheduled); a company's own SLA policies override.
 const SLA_HOURS: Record<string, { resp: number; res: number }> = {
-  critical: { resp: 1, res: 4 },
-  high: { resp: 2, res: 8 },
-  medium: { resp: 4, res: 24 },
-  low: { resp: 8, res: 72 },
+  critical: { resp: 1, res: 24 },
+  high: { resp: 4, res: 48 },
+  medium: { resp: 24, res: 120 },
+  low: { resp: 48, res: 240 },
 };
 
 /** The company's SLA policy for a priority, or the matrix above if it set none. */

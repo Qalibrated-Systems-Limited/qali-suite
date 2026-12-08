@@ -19,6 +19,9 @@ export const authConfig = {
 
       if (isInvitePage) return true;
 
+      // A client confirming a service ticket from an emailed link.
+      if (nextUrl.pathname.startsWith("/service/")) return true;
+
       // The office-only waiting page is for signed-in people who are away;
       // sending them to /dashboard would send them straight back here.
       if (nextUrl.pathname.startsWith("/away")) return isLoggedIn;

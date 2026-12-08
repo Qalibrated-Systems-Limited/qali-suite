@@ -189,6 +189,14 @@ export async function setTicketStatus(
   try {
     const row = await withAuthorizedTenant([], async (tx, { user, companyId }) => {
       await requireDeskOrAssignee(tx, user, companyId, id, status);
+      // A technical ticket runs the service desk's workflow — reviewed by the
+      // technical manager and closed only by the client — so its status is
+      // not set from the general help desk menu.
+      const current = await repo.getTicketById(tx, id);
+      const SERVICE_STAGES = ["triaged", "on_hold_department", "on_hold_quote", "on_hold_client", "pending_review", "pending_client", "invoiced", "closed_non_billable", "cancelled"];
+      if (current && (current.department === "Technical" || SERVICE_STAGES.includes(current.status))) {
+        throw new Error("Work this ticket from Technical → Service desk: it is reviewed by the technical manager and closed by the client.");
+      }
       const updated = await repo.setTicketStatus(tx, id, status, actorFrom(user), extra);
       // The person who raised it hears that it is resolved — and can reply
       // to reopen it, or rate it.
