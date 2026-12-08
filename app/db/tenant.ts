@@ -10,6 +10,9 @@ import {
 import { grantAllTenants } from "./companyAccessAdmin";
 import { getTenantContext } from "@/lib/utils/tenant-utils";
 import { roleAllowed } from "@/lib/permissions";
+import { userRoles } from "@/lib/utils";
+
+const CANONICAL_ROLES = new Set<string>(userRoles as string[]);
 import { accessDeniedError } from "@/lib/access-denied";
 import { permittedBySavedRoles, gateKeysFor } from "./permissionGate";
 import {
@@ -539,12 +542,30 @@ export async function withAuthorizedTenant<T>(
     if (!verdict.allowed) throw new AwayFromOfficeError();
   }
 
-  const codeAllows =
-    !allowedRoles.length || roleAllowed(actingUser.role, allowedRoles);
-
   return withTenant(
     acting.companyUuid,
     async (tx) => {
+      /*
+       * A CUSTOM ROLE ACTS AS ITS BASE. The grant names the role the person
+       * was given here — "Technical Manager", "Managing Director" — and every
+       * gate in the code lists the built-in roles, so the name has to be
+       * resolved to the role it acts as (custom_roles.base_role) before any
+       * check. Without this, someone given a custom role was refused by every
+       * code-default gate. The assigned name stays on `assignedRole`, and the
+       * saved-permissions check below still looks it up itself.
+       */
+      if (actingUser.role && !CANONICAL_ROLES.has(actingUser.role)) {
+        const [cr] = (await tx.execute(sql`
+          SELECT base_role FROM custom_roles WHERE lower(name) = lower(${actingUser.role}) LIMIT 1
+        `)) as unknown as Array<{ base_role: string }>;
+        if (cr?.base_role) {
+          (actingUser as ActionUser & { assignedRole?: string }).assignedRole = actingUser.role;
+          actingUser.role = cr.base_role;
+        }
+      }
+      const codeAllows =
+        !allowedRoles.length || roleAllowed(actingUser.role, allowedRoles);
+
       // What the company saved on the Roles & Permissions page decides first;
       // a role nobody edited falls back to the code defaults.
       if (allowedRoles.length) {
