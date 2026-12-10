@@ -20,7 +20,7 @@ export default async function SOPsPage() {
 
   return (
     <div style={{ padding: "clamp(16px, 2.4vw, 26px)" }}>
-      <SopsBoard sops={data.sops} stats={data.stats} users={data.users} canManage={canManage} />
+      <SopsBoard sops={data.sops} stats={data.stats} users={data.users} canManage={canManage} standards={data.standards} />
     </div>
   );
 }

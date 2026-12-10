@@ -49,6 +49,8 @@ export const sops = pgTable(
     nextReview: date("next_review"),
     reviewNote: text("review_note").notNull().default(""),
     fileUrl: text("file_url"),
+    /** lib/quality-standards.js — e.g. {"ISO 9001","ISO/IEC 17025"}. */
+    standards: text("standards").array().notNull().default(sql`'{}'::text[]`),
     ...audit,
   },
   (t) => [

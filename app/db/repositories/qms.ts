@@ -44,6 +44,7 @@ export async function listNonconformances(tx: Tx) {
     title: String(r.title ?? ""),
     description: String(r.description ?? ""),
     isoClause: String(r.iso_clause ?? ""),
+    standards: (r.standards as string[] | null) ?? [],
     severity: String(r.severity ?? ""),
     status: String(r.status ?? ""),
     ownerName: String(r.owner_name ?? ""),
@@ -70,6 +71,7 @@ export async function createNonconformance(
     category?: string;
     description?: string | null;
     isoClause?: string | null;
+    standards?: string[];
     severity?: string;
     ownerUserId?: string | null;
     ownerName?: string | null;
@@ -89,6 +91,7 @@ export async function createNonconformance(
       category: input.category ?? "process",
       description: input.description?.trim() ?? "",
       isoClause: input.isoClause?.trim() ?? "",
+      standards: input.standards ?? [],
       severity: input.severity ?? "minor",
       ownerUserId: input.ownerUserId || null,
       ownerName: input.ownerName?.trim() ?? "",
@@ -367,4 +370,14 @@ export async function getQmsStats(tx: Tx) {
     awaitingEffectiveness: capa?.awaiting_effectiveness ?? 0,
     auditsPlanned: aud?.planned ?? 0,
   };
+}
+
+/** The standards an NC is raised against (already checked against the list). */
+export async function setNcStandards(tx: Tx, id: string, standards: string[], actor: { id: string | null; name: string }) {
+  const [row] = await tx
+    .update(qmsNonconformances)
+    .set({ standards, lastModifiedById: actor.id, lastModifiedByName: actor.name, updatedAt: new Date() })
+    .where(eq(qmsNonconformances.id, id))
+    .returning();
+  return row ?? null;
 }

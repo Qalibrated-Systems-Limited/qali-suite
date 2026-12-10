@@ -53,6 +53,8 @@ export const qmsNonconformances = pgTable(
     title: text("title").notNull(),
     description: text("description").notNull().default(""),
     isoClause: text("iso_clause").notNull().default(""),
+    /** lib/quality-standards.js — the standards this NC is raised against. */
+    standards: text("standards").array().notNull().default(sql`'{}'::text[]`),
     severity: text("severity").notNull().default("minor"),
     status: text("status").notNull().default("open"),
     rootCause: text("root_cause").notNull().default(""),

@@ -26,7 +26,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type Tx = Parameters<Parameters<typeof withAuthorizedTenant>[1]>[0];
 
 function entityOf(type: string) {
-  return (INVENTORY_DOC_ENTITIES as Record<string, { table: string; categories: string[][] }>)[type] ?? null;
+  return (INVENTORY_DOC_ENTITIES as Record<string, { table: string; categories: string[][]; roles?: string[] }>)[type] ?? null;
 }
 
 const PATHS: Record<string, (id: string) => string> = {
@@ -37,6 +37,8 @@ const PATHS: Record<string, (id: string) => string> = {
   nonconformance: (id) => `/dashboard/ncr/${id}`,
   stock_request: (id) => `/dashboard/requests/${id}`,
   supplier: (id) => `/dashboard/parties/${id}`,
+  sop: () => `/dashboard/sops`,
+  qms_nc: () => `/dashboard/qms`,
 };
 
 async function recordExists(tx: Tx, type: string, id: string) {
@@ -77,7 +79,7 @@ export async function attachInventoryDocuments(type: string, entityId: string, d
   if (!entityOf(type)) return { success: false, error: "Unknown record type." };
   if (!Array.isArray(docs) || docs.length === 0) return { success: false, error: "Choose a file to attach." };
   try {
-    await withAuthorizedTenant(ATTACH_ROLES, async (tx, { user, companyId }) => {
+    await withAuthorizedTenant([...ATTACH_ROLES, ...(entityOf(type)?.roles ?? [])], async (tx, { user, companyId }) => {
       if (!(await recordExists(tx, type, entityId))) throw new Error("That record was not found.");
       await insertDocuments(tx, companyId, user, type, entityId, docs);
     });

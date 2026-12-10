@@ -6,7 +6,7 @@ import { hasRole, QMS_WRITE_ROLES } from "@/lib/utils/role-gates";
 
 export const metadata = {
   title: "Quality (QMS) | QaliSuite",
-  description: "Non-conformances, CAPA, audits & management review (ISO 9001 / 17025).",
+  description: "Non-conformances, CAPA, audits & management review against ISO 9001, ISO/IEC 17025, ISO/IEC 17020 and other standards.",
 };
 
 export const dynamic = "force-dynamic";
@@ -27,6 +27,7 @@ export default async function QMSPage() {
         stats={data.stats}
         users={data.users}
         canManage={canManage}
+        standards={data.standards}
       />
     </div>
   );

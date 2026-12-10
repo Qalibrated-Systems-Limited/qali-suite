@@ -7,6 +7,8 @@ import { userMessage } from "../errors";
 import { QMS_WRITE_ROLES } from "@/lib/utils/role-gates";
 import * as repo from "../repositories/qms";
 import * as usersRepo from "../repositories/users";
+import { companyStandards, checkedStandards, customStandards, saveCustomStandards } from "../qualityStandards";
+import { BUILT_IN_CODES } from "@/lib/quality-standards";
 
 /**
  * QMS actions — 0114. Zod validates, `withAuthorizedTenant` scopes and gates,
@@ -34,7 +36,7 @@ function bump() {
 }
 
 export async function getQmsData() {
-  return withAuthorizedTenant([], async (tx) => {
+  return withAuthorizedTenant([], async (tx, { companyId }) => {
     const [ncs, audits, reviews, capas, stats, users] = await Promise.all([
       repo.listNonconformances(tx),
       repo.listAudits(tx),
@@ -49,6 +51,7 @@ export async function getQmsData() {
       reviews: reviews.map(serialize),
       capas: capas.map(serialize),
       stats,
+      standards: await companyStandards(tx, companyId),
       users: users
         .filter((u) => u.status !== "Inactive" && u.status !== "inactive")
         .map((u) => ({ id: u.id, name: u.name })),
@@ -83,10 +86,11 @@ export async function raiseNc(prevState: unknown, formData: FormData) {
   });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message || "Check the form" };
   try {
-    const row = await withAuthorizedTenant(WRITE, (tx, { user, companyId }) =>
+    const row = await withAuthorizedTenant(WRITE, async (tx, { user, companyId }) =>
       repo.createNonconformance(tx, {
         companyId,
         ...parsed.data,
+        standards: await checkedStandards(tx, companyId, formData.getAll("standards")),
         ownerUserId: parsed.data.ownerUserId || null,
         dueDate: parsed.data.dueDate || null,
         createdById: actorFrom(user).id,
@@ -94,7 +98,7 @@ export async function raiseNc(prevState: unknown, formData: FormData) {
       }),
     );
     bump();
-    return { success: true, message: `${row.ncNumber} raised` };
+    return { success: true, message: `${row.ncNumber} raised`, id: row.id };
   } catch (error) {
     return { error: userMessage(error) };
   }
@@ -281,6 +285,55 @@ export async function deleteReview(id: string) {
     if (!ok) return { error: "Review not found." };
     bump();
     return { success: true, message: "Review deleted" };
+  } catch (error) {
+    return { error: userMessage(error) };
+  }
+}
+
+// ── Standards ───────────────────────────────────────────────────────────────────
+/** The standards an NC is raised against: ISO 9001, ISO/IEC 17025, ISO/IEC 17020… */
+export async function setNcStandards(id: string, standards: string[]) {
+  try {
+    const row = await withAuthorizedTenant(WRITE, async (tx, { user, companyId }) =>
+      repo.setNcStandards(tx, id, await checkedStandards(tx, companyId, standards), actorFrom(user)),
+    );
+    if (!row) return { error: "NC not found." };
+    bump();
+    return { success: true, message: `${row.ncNumber}: standards saved` };
+  } catch (error) {
+    return { error: userMessage(error) };
+  }
+}
+
+/** Adds a standard of the company's own to the list (a client code, a sector scheme). */
+export async function addCustomStandard(code: string) {
+  const name = String(code ?? "").trim().replace(/\s+/g, " ");
+  if (name.length < 2 || name.length > 80) return { error: "Give the standard's name, e.g. ISO 9606-1 or KS EAS 12." };
+  if (BUILT_IN_CODES.some((c) => c.toLowerCase() === name.toLowerCase())) return { error: `${name} is already on the list.` };
+  try {
+    await withAuthorizedTenant(WRITE, async (tx, { companyId }) => {
+      const list = await customStandards(tx, companyId);
+      if (list.some((c) => c.toLowerCase() === name.toLowerCase())) throw new Error(`${name} is already on the list.`);
+      await saveCustomStandards(tx, companyId, [...list, name]);
+    });
+    bump();
+    revalidatePath("/dashboard/sops");
+    return { success: true, message: `${name} added to the standards` };
+  } catch (error) {
+    return { error: userMessage(error) };
+  }
+}
+
+/** Removes a company-added standard. Records already tagged with it keep the tag. */
+export async function removeCustomStandard(code: string) {
+  try {
+    await withAuthorizedTenant(WRITE, async (tx, { companyId }) => {
+      const list = await customStandards(tx, companyId);
+      await saveCustomStandards(tx, companyId, list.filter((c) => c !== code));
+    });
+    bump();
+    revalidatePath("/dashboard/sops");
+    return { success: true, message: `${code} removed from the list` };
   } catch (error) {
     return { error: userMessage(error) };
   }

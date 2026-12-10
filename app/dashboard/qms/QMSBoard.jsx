@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
@@ -28,7 +28,13 @@ import {
   scheduleReview,
   updateReview,
   deleteReview,
+  setNcStandards,
+  addCustomStandard,
+  removeCustomStandard,
 } from "@/app/db/actions/qms-actions";
+import StandardsPicker, { StandardBadges } from "@/components/quality/StandardsPicker";
+import DocumentsPanel from "@/components/inventory/DocumentsPanel";
+import { CORE_STANDARDS } from "@/lib/quality-standards";
 
 // ── vocab ─────────────────────────────────────────────────────────────────────
 const NC_SOURCE = {
@@ -76,12 +82,15 @@ function selBox(value, onChange, opts) {
   );
 }
 
-export default function QMSBoard({ ncs, audits, reviews, stats, users, canManage }) {
+export default function QMSBoard({ ncs, audits, reviews, stats, users, canManage, standards = [] }) {
   const router = useRouter();
   const [, startTransition] = useTransition();
   const [tab, setTab] = useState("ncs");
   const [modal, setModal] = useState(null); // "nc" | "audit" | "review"
   const [capaFor, setCapaFor] = useState(null); // nc row
+  const [openNc, setOpenNc] = useState(null);
+  const [std, setStd] = useState("");
+  const shownNcs = useMemo(() => (std ? ncs.filter((n) => (n.standards || []).includes(std)) : ncs), [ncs, std]);
 
   function refresh() {
     startTransition(() => router.refresh());
@@ -93,8 +102,9 @@ export default function QMSBoard({ ncs, audits, reviews, stats, users, canManage
     refresh();
   }
 
-  const ncRows = ncs.map((nc) => [
-    <span key="n" style={{ fontWeight: 600 }}>{nc.ncNumber}</span>,
+  const ncRows = shownNcs.map((nc) => [
+    <button key="n" type="button" onClick={() => setOpenNc(nc)} style={{ fontWeight: 600, background: "none", border: "none", padding: 0, color: "#0070C0", cursor: "pointer", textDecoration: "underline", textUnderlineOffset: 3 }}>{nc.ncNumber}</button>,
+    <StandardBadges key="st" value={nc.standards} />,
     NC_SOURCE[nc.source] || nc.source,
     NC_CATEGORY[nc.category] || nc.category,
     <span key="t" title={nc.description}>{nc.title}</span>,
@@ -152,49 +162,144 @@ export default function QMSBoard({ ncs, audits, reviews, stats, users, canManage
 
       <div style={{ margin: "18px 0" }}>
         <Tabs
-          tabs={[{ id: "ncs", label: "Non-Conformances" }, { id: "audits", label: "Audits" }, { id: "reviews", label: "Management Review" }]}
+          tabs={[{ id: "ncs", label: "Non-Conformances" }, { id: "audits", label: "Audits" }, { id: "reviews", label: "Management Review" }, { id: "standards", label: `Standards (${standards.length})` }]}
           active={tab}
           setActive={setTab}
         />
       </div>
 
       {tab === "ncs" && (
-        <DataTable headers={["NC No", "Source", "Category", "Title", "Clause", "Severity", "CAPA", "Status", ""]} rows={ncRows} empty="No non-conformances raised." />
+        <>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+            {[{ code: "", label: "All standards" }, ...standards.filter((s) => CORE_STANDARDS.some((c) => c.code === s.code) || ncs.some((n) => (n.standards || []).includes(s.code))).map((s) => ({ code: s.code, label: `${s.code} (${ncs.filter((n) => (n.standards || []).includes(s.code)).length})` }))].map((s) => (
+              <Btn key={s.code || "all"} size="sm" variant={std === s.code ? "gold" : "outline"} onClick={() => setStd(s.code)}>{s.label}</Btn>
+            ))}
+          </div>
+          <DataTable headers={["NC No", "Standards", "Source", "Category", "Title", "Clause", "Severity", "CAPA", "Status", ""]} rows={ncRows} empty={std ? `No non-conformances under ${std}.` : "No non-conformances raised."} />
+        </>
       )}
       {tab === "audits" && (
         <DataTable headers={["Audit No", "Title", "Standard", "Auditor", "Dept", "Planned", "Findings", "Status", ""]} rows={auditRows} empty="No audits planned." />
       )}
+      {tab === "standards" && <StandardsTab standards={standards} canManage={canManage} ncs={ncs} audits={audits} onChanged={refresh} />}
       {tab === "reviews" && (
         <DataTable headers={["Review No", "Date", "Chaired By", "Attendees", "Status", "Decisions", ""]} rows={reviewRows} empty="No management reviews scheduled." />
       )}
 
-      {modal === "nc" && <NcModal users={users} onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
-      {modal === "audit" && <AuditModal users={users} onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
+      {modal === "nc" && <NcModal users={users} standards={standards} onClose={() => { setModal(null); refresh(); }} />}
+      {modal === "audit" && <AuditModal users={users} standards={standards} onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
+      {openNc && <NcDetail nc={openNc} standards={standards} canManage={canManage} onClose={() => { setOpenNc(null); refresh(); }} />}
       {modal === "review" && <ReviewModal onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
       {capaFor && <CapaModal nc={capaFor} users={users} onClose={() => setCapaFor(null)} onDone={() => { setCapaFor(null); refresh(); }} />}
     </Page>
   );
 }
 
-function NcModal({ users, onClose, onDone }) {
+/** The standards list: ISO 9001, ISO/IEC 17025 and ISO/IEC 17020, other standards, and the company's own. */
+function StandardsTab({ standards, canManage, ncs, audits, onChanged }) {
+  const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
-  const [f, setF] = useState({ title: "", source: "internal_audit", category: "process", severity: "minor", isoClause: "", ownerUserId: "", dueDate: "", description: "" });
+  const used = (code) => ncs.filter((n) => (n.standards || []).includes(code)).length + audits.filter((a) => a.standard === code).length;
+  const act = async (fn, arg) => {
+    setBusy(true);
+    const r = await fn(arg);
+    setBusy(false);
+    if (r?.error) return toast.error(r.error);
+    toast.success(r.message);
+    setName("");
+    onChanged();
+  };
+  const group = (title, list) => (
+    <div style={{ marginBottom: 16 }}>
+      <p style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>{title}</p>
+      <DataTable
+        headers={["Standard", "Scope", "Used by", ""]}
+        rows={list.map((s) => [
+          <b key="c">{s.code}{s.edition ? `:${s.edition}` : ""}</b>,
+          s.title,
+          `${used(s.code)} record(s)`,
+          s.custom && canManage ? <Btn key="x" size="sm" variant="danger" disabled={busy} onClick={() => confirm(`Remove ${s.code} from the list? Records already tagged keep it.`) && act(removeCustomStandard, s.code)}>Remove</Btn> : "",
+        ])}
+        empty="None."
+      />
+    </div>
+  );
+  return (
+    <div>
+      {group("Core standards — chosen separately", standards.filter((s) => CORE_STANDARDS.some((c) => c.code === s.code)))}
+      {group("Other standards", standards.filter((s) => !s.custom && !CORE_STANDARDS.some((c) => c.code === s.code)))}
+      {group("Added by the company", standards.filter((s) => s.custom))}
+      {canManage && (
+        <div style={{ display: "flex", gap: 8, alignItems: "flex-end", maxWidth: 520 }}>
+          <div style={{ flex: 1 }}><Input label="Add a standard" value={name} onChange={setName} placeholder="e.g. ISO 9606-1, KS EAS 12, client code" /></div>
+          <Btn variant="gold" disabled={busy || name.trim().length < 2} onClick={() => act(addCustomStandard, name)}>Add</Btn>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One NC: the standards it is raised against, and its evidence. */
+function NcDetail({ nc, standards, canManage, onClose }) {
+  const [value, setValue] = useState(nc.standards || []);
+  const [busy, setBusy] = useState(false);
+  const changed = JSON.stringify([...value].sort()) !== JSON.stringify([...(nc.standards || [])].sort());
+  return (
+    <Modal title={`${nc.ncNumber} · ${nc.title}`} width={720} onClose={onClose}>
+      {nc.description && <p style={{ fontSize: 13, marginBottom: 10 }}>{nc.description}</p>}
+      {canManage ? (
+        <>
+          <StandardsPicker standards={standards} value={value} onChange={setValue} label="Raised against" />
+          <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 12 }}>
+            <Btn variant="gold" disabled={busy || !changed || !value.length} onClick={async () => {
+              setBusy(true);
+              const r = await setNcStandards(nc._id, value);
+              setBusy(false);
+              if (r?.error) return toast.error(r.error);
+              toast.success(r.message);
+            }}>Save standards</Btn>
+          </div>
+        </>
+      ) : (
+        <p style={{ marginBottom: 12 }}>Raised against: <StandardBadges value={nc.standards} /></p>
+      )}
+      <DocumentsPanel entityType="qms_nc" entityId={nc._id} readOnly={!canManage} title="Evidence and records" />
+    </Modal>
+  );
+}
+
+function NcModal({ users, standards, onClose }) {
+  const [busy, setBusy] = useState(false);
+  const [created, setCreated] = useState(null);
+  const [f, setF] = useState({ title: "", source: "internal_audit", category: "process", severity: "minor", isoClause: "", ownerUserId: "", dueDate: "", description: "", standards: [] });
   const set = (k) => (v) => setF((s) => ({ ...s, [k]: v }));
   async function submit() {
     if (!f.title.trim()) return toast.error("A title is required");
+    if (!f.standards.length) return toast.error("Choose the standard(s) this NC is raised against");
     setBusy(true);
     const fd = new FormData();
-    Object.entries(f).forEach(([k, v]) => fd.set(k, v));
+    Object.entries(f).forEach(([k, v]) => (k === "standards" ? v.forEach((c) => fd.append("standards", c)) : fd.set(k, v)));
     const who = users.find((u) => u.id === f.ownerUserId);
     if (who) fd.set("ownerName", who.name);
     const res = await raiseNc(null, fd);
     setBusy(false);
     if (res?.error) return toast.error(res.error);
     toast.success(res.message);
-    onDone();
+    setCreated({ id: res.id, message: res.message });
+  }
+  if (created) {
+    return (
+      <Modal title="Attach the evidence" width={640} onClose={onClose}>
+        <p style={{ marginBottom: 10, fontSize: 13 }}>{created.message}. Upload the objective evidence, audit finding or photos.</p>
+        <DocumentsPanel entityType="qms_nc" entityId={created.id} title="Evidence and records" />
+        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
+          <Btn variant="gold" onClick={onClose}>Done</Btn>
+        </div>
+      </Modal>
+    );
   }
   return (
-    <Modal title="Raise non-conformance" width={620} onClose={onClose}>
+    <Modal title="Raise non-conformance" width={680} onClose={onClose}>
       <Input label="Title" value={f.title} onChange={set("title")} required placeholder="Short statement of the non-conformance" />
       <Input label="Description" value={f.description} onChange={set("description")} placeholder="What was found, where, and against what requirement" />
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
@@ -205,9 +310,10 @@ function NcModal({ users, onClose, onDone }) {
         <Select label="Owner" value={f.ownerUserId} onChange={set("ownerUserId")} options={[{ value: "", label: "Unassigned" }, ...users.map((u) => ({ value: u.id, label: u.name }))]} />
         <Input label="Due date" type="date" value={f.dueDate} onChange={set("dueDate")} />
       </div>
+      <StandardsPicker standards={standards} value={f.standards} onChange={set("standards")} label="Raised against *" />
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
         <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
-        <Btn variant="gold" disabled={busy} onClick={submit}>{busy ? "Raising…" : "Raise NC"}</Btn>
+        <Btn variant="gold" disabled={busy} onClick={submit}>{busy ? "Raising…" : "Raise and attach evidence"}</Btn>
       </div>
     </Modal>
   );
@@ -265,7 +371,7 @@ function CapaModal({ nc, users, onClose, onDone }) {
   );
 }
 
-function AuditModal({ users, onClose, onDone }) {
+function AuditModal({ users, standards, onClose, onDone }) {
   const [busy, setBusy] = useState(false);
   const [f, setF] = useState({ title: "", standard: "ISO 9001", auditorUserId: "", department: "", plannedDate: "" });
   const set = (k) => (v) => setF((s) => ({ ...s, [k]: v }));
@@ -286,7 +392,7 @@ function AuditModal({ users, onClose, onDone }) {
     <Modal title="Plan audit" width={560} onClose={onClose}>
       <Input label="Title" value={f.title} onChange={set("title")} required placeholder="Internal Audit — Technical" />
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
-        <Select label="Standard" value={f.standard} onChange={set("standard")} options={["ISO 9001", "ISO 17025", "ISO 45001", "ISO 14001", "Other"].map((v) => ({ value: v, label: v }))} />
+        <Select label="Standard" value={f.standard} onChange={set("standard")} options={standards.map((s) => ({ value: s.code, label: `${s.code} — ${s.title}` }))} />
         <Input label="Department" value={f.department} onChange={set("department")} placeholder="e.g. Technical" />
         <Select label="Auditor" value={f.auditorUserId} onChange={set("auditorUserId")} options={[{ value: "", label: "Unassigned" }, ...users.map((u) => ({ value: u.id, label: u.name }))]} />
         <Input label="Planned date" type="date" value={f.plannedDate} onChange={set("plannedDate")} />

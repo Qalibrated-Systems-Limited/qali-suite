@@ -41,6 +41,7 @@ export async function createSop(
     ownerName?: string | null;
     lastReviewed?: string | null;
     nextReview?: string | null;
+    standards?: string[];
     createdById?: string | null;
     createdByName: string;
   },
@@ -60,6 +61,7 @@ export async function createSop(
       ownerName: input.ownerName?.trim() ?? "",
       lastReviewed: input.lastReviewed || null,
       nextReview: input.nextReview || null,
+      standards: input.standards ?? [],
       createdById: input.createdById ?? null,
       createdByName: input.createdByName,
       lastModifiedById: input.createdById ?? null,
@@ -76,7 +78,7 @@ export async function updateSop(tx: Tx, id: string, patch: Record<string, unknow
     lastModifiedByName: actor?.name || "System",
     updatedAt: new Date(),
   };
-  for (const k of ["title", "department", "category", "version", "status", "ownerUserId", "ownerName", "lastReviewed", "nextReview", "reviewNote"]) {
+  for (const k of ["title", "department", "category", "version", "status", "ownerUserId", "ownerName", "lastReviewed", "nextReview", "reviewNote", "standards"]) {
     if (patch[k] !== undefined) set[k] = patch[k] === "" && (k === "lastReviewed" || k === "nextReview" || k === "ownerUserId") ? null : patch[k];
   }
   const [row] = await tx.update(sops).set(set).where(eq(sops.id, id)).returning();

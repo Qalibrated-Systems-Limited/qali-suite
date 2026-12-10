@@ -7,6 +7,7 @@ import { userMessage } from "../errors";
 import { SOP_WRITE_ROLES } from "@/lib/utils/role-gates";
 import * as repo from "../repositories/sops";
 import * as usersRepo from "../repositories/users";
+import { companyStandards, checkedStandards } from "../qualityStandards";
 
 /**
  * SOP Library actions — 0115. Zod validates, `withAuthorizedTenant` scopes and
@@ -34,7 +35,7 @@ function bump() {
 }
 
 export async function getSopsData() {
-  return withAuthorizedTenant([], async (tx) => {
+  return withAuthorizedTenant([], async (tx, { companyId }) => {
     const [rows, stats, users] = await Promise.all([
       repo.listSops(tx),
       repo.getSopStats(tx),
@@ -43,6 +44,7 @@ export async function getSopsData() {
     return {
       sops: rows.map(serialize),
       stats,
+      standards: await companyStandards(tx, companyId),
       users: users
         .filter((u) => u.status !== "Inactive" && u.status !== "inactive")
         .map((u) => ({ id: u.id, name: u.name })),
@@ -76,10 +78,11 @@ export async function createSop(prevState: unknown, formData: FormData) {
   });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message || "Check the form" };
   try {
-    const row = await withAuthorizedTenant(WRITE, (tx, { user, companyId }) =>
+    const row = await withAuthorizedTenant(WRITE, async (tx, { user, companyId }) =>
       repo.createSop(tx, {
         companyId,
         ...parsed.data,
+        standards: await checkedStandards(tx, companyId, formData.getAll("standards")),
         ownerUserId: parsed.data.ownerUserId || null,
         lastReviewed: parsed.data.lastReviewed || null,
         nextReview: parsed.data.nextReview || null,
@@ -88,7 +91,7 @@ export async function createSop(prevState: unknown, formData: FormData) {
       }),
     );
     bump();
-    return { success: true, message: `${row.code} created` };
+    return { success: true, message: `${row.code} created`, id: row.id };
   } catch (error) {
     return { error: userMessage(error) };
   }
@@ -98,8 +101,15 @@ export async function updateSop(id: string, patch: Record<string, unknown>) {
   const parsed = sopSchema.partial().safeParse(patch);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message || "Check the form" };
   try {
-    const row = await withAuthorizedTenant(WRITE, (tx, { user }) =>
-      repo.updateSop(tx, id, parsed.data, actorFrom(user)),
+    const row = await withAuthorizedTenant(WRITE, async (tx, { user, companyId }) =>
+      repo.updateSop(
+        tx,
+        id,
+        patch.standards !== undefined
+          ? { ...parsed.data, standards: await checkedStandards(tx, companyId, patch.standards) }
+          : parsed.data,
+        actorFrom(user),
+      ),
     );
     if (!row) return { error: "SOP not found." };
     bump();
