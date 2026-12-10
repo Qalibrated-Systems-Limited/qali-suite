@@ -90,6 +90,23 @@
   color: var(--foreground);
   border-bottom-color: var(--tech-gold);
 }
+/* The workflow step number before each tab. */
+.tech-nav-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.tech-nav a.active .tech-nav-step {
+  background: var(--tech-gold);
+  color: #111;
+}
 
 /* ── buttons ──────────────────────────────────────────────────────────────── */
 .tech-btn-gold {

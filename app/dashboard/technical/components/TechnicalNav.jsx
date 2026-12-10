@@ -8,15 +8,17 @@ import { usePathname, useSearchParams } from "next/navigation";
  * and the sheet chooser stay pointed at the same project as you move between
  * them.
  */
+// In the order the work flows: request in at the desk → assigned and worked →
+// reported (survey, job card, calibration, inspection) → resources → signed off.
 const ITEMS = [
-  { label: "My work", href: "/dashboard/technical/my-work" },
+  { step: 1, label: "Service desk", href: "/dashboard/technical/tickets" },
+  { step: 2, label: "My work", href: "/dashboard/technical/my-work" },
+  { step: 3, label: "New report", href: "/dashboard/technical/new" },
+  { step: 4, label: "Calibration", href: "/dashboard/calibration" },
+  { step: 5, label: "Inspection", href: "/dashboard/inspection" },
+  { step: 6, label: "Resources", href: "/dashboard/technical/resources" },
+  { step: 7, label: "Report registry", href: "/dashboard/technical", exact: true },
   { label: "Dashboard", href: "/dashboard/technical/overview" },
-  { label: "New report", href: "/dashboard/technical/new" },
-  { label: "Report registry", href: "/dashboard/technical", exact: true },
-  { label: "Calibration", href: "/dashboard/calibration" },
-  { label: "Inspection", href: "/dashboard/inspection" },
-  { label: "Service desk", href: "/dashboard/technical/tickets" },
-  { label: "Resources", href: "/dashboard/technical/resources" },
 ];
 
 export default function TechnicalNav() {
@@ -33,6 +35,11 @@ export default function TechnicalNav() {
           : pathname === item.href || pathname.startsWith(item.href + "/");
         return (
           <Link key={item.href} href={`${item.href}${suffix}`} className={active ? "active" : ""}>
+            {item.step ? (
+              <span className="tech-nav-step" aria-label={`Step ${item.step}`}>
+                {item.step}
+              </span>
+            ) : null}
             {item.label}
           </Link>
         );

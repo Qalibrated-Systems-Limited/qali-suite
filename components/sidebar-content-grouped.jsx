@@ -882,17 +882,16 @@ export const getNavigationGroups = (user) => {
     id: "technical",
     defaultOpen: false,
     items: [
-      // QSL field-service reporting, folded in under the existing Technical
-      // group. Pages are plan-gated on the projects module in their layout.
-      // Order: new report, registry, then the ISO tools. (The per-module
-      // "Technical dashboard" was removed — there is one overall dashboard.)
-      { icon: ClipboardList, label: "My work", id: "technical-my-work", href: "/dashboard/technical/my-work" },
-      { icon: FileText, label: "New report", id: "technical-new", href: "/dashboard/technical/new" },
-      { icon: List, label: "Report registry", id: "technical-registry", href: "/dashboard/technical" },
-      { icon: FlaskConical, label: "Calibration (17025)", id: "calibration", href: "/dashboard/calibration" },
-      { icon: Search, label: "Inspection (17020)", id: "inspection", href: "/dashboard/inspection" },
-      { icon: LifeBuoy, label: "Service desk", id: "technical-tickets", href: "/dashboard/technical/tickets" },
-      { icon: CalendarCheck, label: "Resources", id: "technical-resources", href: "/dashboard/technical/resources" },
+      // In the order the work flows (the Service Desk ticket-to-invoice
+      // workflow): a request comes in at the desk, is assigned, worked and
+      // reported, uses resources, and the report is signed off.
+      { icon: LifeBuoy, label: "Service desk", step: 1, id: "technical-tickets", href: "/dashboard/technical/tickets" },
+      { icon: ClipboardList, label: "My work", step: 2, id: "technical-my-work", href: "/dashboard/technical/my-work" },
+      { icon: FileText, label: "New report", step: 3, id: "technical-new", href: "/dashboard/technical/new" },
+      { icon: FlaskConical, label: "Calibration (17025)", step: 4, id: "calibration", href: "/dashboard/calibration" },
+      { icon: Search, label: "Inspection (17020)", step: 5, id: "inspection", href: "/dashboard/inspection" },
+      { icon: CalendarCheck, label: "Resources", step: 6, id: "technical-resources", href: "/dashboard/technical/resources" },
+      { icon: List, label: "Report registry", step: 7, id: "technical-registry", href: "/dashboard/technical" },
     ],
   },
   {
