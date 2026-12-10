@@ -9,6 +9,7 @@ import { userMessage } from "../errors";
 import { HELPDESK_WRITE_ROLES, INVOICE_WRITE_ROLES, STOCK_REQUEST_APPROVE_ROLES, PROCUREMENT_ROLES, FINANCE_WRITE_ROLES, FLEET_WRITE_ROLES } from "@/lib/utils/role-gates";
 import { holdsGate } from "../assigneeAccess";
 import { technicalStanding, listTechnicalPeople } from "../technicalAccess";
+import { deskOf, supportStanding, supportPeople, type Desk } from "../supportDesk";
 import * as notifications from "../repositories/notifications";
 import * as hd from "../repositories/helpdesk";
 import * as sd from "../repositories/serviceDesk";
@@ -58,14 +59,26 @@ const refuse = (msg: string): never => {
 
 function bump() {
   revalidatePath("/dashboard/technical/tickets");
+  revalidatePath("/dashboard/support");
   revalidatePath("/dashboard/helpdesk");
   revalidatePath("/dashboard/tasks");
 }
 
-async function standingOf(tx: Tx, user: U, companyId: string) {
-  const s = await technicalStanding(tx, user, companyId);
+/**
+ * What this person may do at a desk. On the Technical desk: the technical
+ * manager and the technicians; on the Support desk: the desk managers and the
+ * support agents. `desk` (boolean) is the help desk's own logging authority.
+ */
+async function standingOf(tx: Tx, user: U, companyId: string, which: Desk = "technical") {
+  const s = which === "support" ? await supportStanding(tx, user, companyId) : await technicalStanding(tx, user, companyId);
   const desk = await holdsGate(tx, user, companyId, DESK);
-  return { ...s, desk, isAdmin: ["Admin", "SuperAdmin"].includes(String(user.role)) };
+  return { ...s, desk, isAdmin: ["Admin", "SuperAdmin"].includes(String(user.role)), which };
+}
+
+const managerWord = (which: Desk) => (which === "support" ? "support desk manager" : "technical manager");
+
+async function peopleFor(tx: Tx, which: Desk) {
+  return which === "support" ? supportPeople(tx) : listTechnicalPeople(tx);
 }
 
 async function ticketOr404(tx: Tx, id: string) {
@@ -74,8 +87,8 @@ async function ticketOr404(tx: Tx, id: string) {
   return t as Record<string, unknown>;
 }
 
-async function managers(tx: Tx) {
-  return (await listTechnicalPeople(tx)).filter((p) => p.isManager);
+async function managers(tx: Tx, which: Desk = "technical") {
+  return (await peopleFor(tx, which)).filter((p) => p.isManager);
 }
 
 /** Users holding a named (custom) role here, e.g. "Managing Director". */
@@ -97,7 +110,8 @@ async function notify(tx: Tx, companyId: string, to: Array<string | null | undef
   );
 }
 
-const link = (id: string) => `/dashboard/technical/tickets?ticket=${id}`;
+const deskPath = (which: Desk) => (which === "support" ? "/dashboard/support" : "/dashboard/technical/tickets");
+const link = (id: string, which: Desk = "technical") => `${deskPath(which)}?ticket=${id}`;
 
 async function emailClient(to: string, subject: string, heading: string, rows: Array<[string, string]>, note: string, ctaUrl?: string, ctaLabel?: string) {
   if (!to || !/@/.test(to)) return;
@@ -113,13 +127,14 @@ const APP_URL = () => process.env.APP_URL || "http://localhost:3000";
 
 // ── Reads ──────────────────────────────────────────────────────────────────
 
-export async function getServiceDesk() {
+export async function getServiceDesk(which: Desk = "technical") {
   try {
     return await withAuthorizedTenant([], async (tx, { user, companyId }) => {
-      const me = await standingOf(tx, user, companyId);
-      const people = await listTechnicalPeople(tx);
+      const me = await standingOf(tx, user, companyId, which);
+      const people = await peopleFor(tx, which);
+      const technicalIds = which === "technical" ? people.map((p) => p.id) : (await listTechnicalPeople(tx)).map((p) => p.id);
       const [tickets, settings, contracts, parties] = await Promise.all([
-        sd.listTickets(tx, people.map((p) => p.id)),
+        which === "technical" ? sd.listTickets(tx, technicalIds) : sd.listSupportTickets(tx, technicalIds),
         sd.getSettings(tx, companyId),
         sd.listContracts(tx),
         tx.execute(sql`SELECT id::text, name, email FROM parties WHERE is_customer AND is_active ORDER BY name LIMIT 2000`),
@@ -138,7 +153,8 @@ export async function getServiceDesk() {
       const onLeave = new Set(away.map((a) => String(a.user_id)));
       return {
         success: true as const,
-        me: { id: String(user.id), name: user.name, ...me, canInvoice: await holdsGate(tx, user, companyId, INVOICE_WRITE_ROLES) },
+        desk: which,
+        me: { id: String(user.id), name: user.name, ...me, canInvoice: which === "technical" && (await holdsGate(tx, user, companyId, INVOICE_WRITE_ROLES)) },
         tickets: tickets.map(shape),
         people: people.map((p) => ({ ...p, open: load.get(p.id) ?? 0, onLeave: onLeave.has(p.id) })),
         settings,
@@ -184,12 +200,13 @@ export async function getServiceTicket(id: string) {
   }
 }
 
-export async function getServiceDashboard() {
+export async function getServiceDashboard(which: Desk = "technical") {
   try {
     return await withAuthorizedTenant([], async (tx, { user, companyId }) => {
-      const me = await standingOf(tx, user, companyId);
-      if (!me.isManager && !me.isAdmin) refuse("The service desk dashboard is for the technical manager.");
-      const d = await sd.dashboard(tx);
+      const me = await standingOf(tx, user, companyId, which);
+      if (!me.isManager && !me.isAdmin) refuse(`The dashboard is for the ${managerWord(which)}.`);
+      const technicalIds = (await listTechnicalPeople(tx)).map((p) => p.id);
+      const d = await sd.dashboard(tx, which, technicalIds);
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(d)) out[k] = Array.isArray(v) ? v.map((r) => shapeRow(r as Record<string, unknown>)) : v;
       return { success: true as const, ...out };
@@ -214,13 +231,16 @@ export async function logServiceTicket(input: {
   priority?: string;
   channel?: string;
   takeIt?: boolean;
+  desk?: Desk;
+  department?: string;
 }) {
   try {
     const title = String(input.title ?? "").trim();
     if (title.length < 3) return { success: false as const, error: "Say in a few words what the request is." };
     const r = await withAuthorizedTenant([], async (tx, { user, companyId }) => {
-      const me = await standingOf(tx, user, companyId);
-      // Anyone at the desk logs; a technician logs what reached them directly.
+      const which: Desk = input.desk === "support" ? "support" : "technical";
+      const me = await standingOf(tx, user, companyId, which);
+      // Anyone at the desk logs; a technician or agent logs what reached them directly.
       if (!me.desk && !me.isTechnician && !me.isManager) refuse("Ask the service desk to log this request.");
       const settings = await sd.getSettings(tx, companyId);
       const priority = ["critical", "high", "medium", "low"].includes(String(input.priority)) ? String(input.priority) : "medium";
@@ -242,7 +262,7 @@ export async function logServiceTicket(input: {
         description: input.description,
         priority,
         source: channel,
-        department: "Technical",
+        department: which === "technical" ? "Technical" : String(input.department || "Support").trim() || "Support",
         customerName,
         requesterName: input.requesterName,
         requesterEmail,
@@ -250,9 +270,9 @@ export async function logServiceTicket(input: {
         createdById: user.id ? String(user.id) : null,
         createdByName: user.name || "Unknown",
       });
-      const number = await sd.nextTicketNumber(tx, companyId, settings.ticketPrefix);
+      const number = created.ticketNumber;
       await tx.execute(sql`
-        UPDATE helpdesk_tickets SET ticket_number = ${number}, party_id = ${input.partyId || null}::uuid,
+        UPDATE helpdesk_tickets SET party_id = ${input.partyId || null}::uuid,
                site = ${String(input.site ?? "").trim()}, asset_ref = ${String(input.assetRef ?? "").trim()},
                coverage = ${coverage ? coverage.kind : "none"}, contract_id = ${coverage?.id ?? null}::uuid,
                coverage_ref = ${coverage?.reference ?? ""}
@@ -270,19 +290,19 @@ export async function logServiceTicket(input: {
             assigned_to_user_id: String(user.id),
             assignee_name: user.name || "",
             self_assigned: !me.isManager,
-          }, "Logged and taken by the technician who received it");
+          }, `Logged and taken by the ${which === "support" ? "agent" : "technician"} who received it`);
           took = true;
           t = await ticketOr404(tx, created.id);
         }
       }
-      const mgrs = await managers(tx);
+      const mgrs = await managers(tx, which);
       await notify(
         tx,
         companyId,
         mgrs.map((m) => m.id),
         `${number} logged${took ? ` and taken by ${user.name}` : ""} — ${priorityCode(priority)}`,
         `${customerName ? `${customerName}: ` : ""}${title}${coverage ? ` · ${coverage.kind} ${coverage.reference}` : ""}`,
-        link(created.id),
+        link(created.id, which),
         String(user.id),
       );
       await emailClient(
@@ -313,9 +333,10 @@ export async function logServiceTicket(input: {
 export async function triageServiceTicket(id: string, input: { priority?: string; ticketType?: string; assigneeId?: string | null; reason?: string }) {
   try {
     const msg = await withAuthorizedTenant([], async (tx, { user, companyId }) => {
-      const me = await standingOf(tx, user, companyId);
-      if (!me.isManager) refuse("Only the technical manager assigns tickets.");
       const t = await ticketOr404(tx, id);
+      const which = deskOf(t);
+      const me = await standingOf(tx, user, companyId, which);
+      if (!me.isManager) refuse(`Only the ${managerWord(which)} assigns tickets.`);
       if (["closed", "invoiced", "closed_non_billable", "cancelled"].includes(String(t.status))) refuse("This ticket is closed.");
       const patch: Record<string, unknown> = {};
       if (input.priority && input.priority !== t.priority) {
@@ -333,14 +354,14 @@ export async function triageServiceTicket(id: string, input: { priority?: string
         const reassigning = Boolean(t.assigned_to_user_id) && t.assigned_to_user_id !== input.assigneeId;
         if (reassigning && !note) refuse("Say why it is being reassigned.");
         if (input.assigneeId) {
-          const p = (await listTechnicalPeople(tx)).find((x) => x.id === input.assigneeId);
-          if (!p) refuse("Choose someone from the technical team.");
+          const p = (await peopleFor(tx, which)).find((x) => x.id === input.assigneeId);
+          if (!p) refuse(`Choose someone from the ${which === "support" ? "support" : "technical"} team.`);
           patch.assigned_to_user_id = p!.id;
           patch.assignee_name = p!.name;
           patch.self_assigned = false;
           if (["new", "triaged", "reopened"].includes(String(t.status))) status = "assigned";
           note = `${reassigning ? `Reassigned from ${t.assignee_name} to ${p!.name}` : `Assigned to ${p!.name}`}${input.reason?.trim() ? ` — ${input.reason.trim()}` : ""}`;
-          await notify(tx, companyId, [p!.id], `${t.ticket_number} assigned to you — ${priorityCode(String(patch.priority ?? t.priority))}`, String(t.title), link(id), String(user.id));
+          await notify(tx, companyId, [p!.id], `${t.ticket_number} assigned to you — ${priorityCode(String(patch.priority ?? t.priority))}`, String(t.title), link(id, which), String(user.id));
         } else {
           patch.assigned_to_user_id = null;
           patch.assignee_name = "";
@@ -362,14 +383,15 @@ export async function triageServiceTicket(id: string, input: { priority?: string
 export async function selfAssignServiceTicket(id: string) {
   try {
     const msg = await withAuthorizedTenant([], async (tx, { user, companyId }) => {
-      const me = await standingOf(tx, user, companyId);
-      if (!me.isTechnician) refuse("Only the technical team takes tickets from the queue.");
       const t = await ticketOr404(tx, id);
+      const which = deskOf(t);
+      const me = await standingOf(tx, user, companyId, which);
+      if (!me.isTechnician) refuse(`Only the ${which === "support" ? "support" : "technical"} team takes tickets from the queue.`);
       if (t.assigned_to_user_id) refuse(`${t.ticket_number} is already with ${t.assignee_name}.`);
       if (!["new", "triaged", "reopened"].includes(String(t.status))) refuse("Only queued tickets can be taken.");
       const settings = await sd.getSettings(tx, companyId);
       if (!me.isManager && PRIORITY_RANK[String(t.priority) as "low"] > PRIORITY_RANK[settings.selfAssignMax as "low"]) {
-        refuse(`${priorityCode(String(t.priority))} tickets are assigned by the technical manager.`);
+        refuse(`${priorityCode(String(t.priority))} tickets are assigned by the ${managerWord(which)}.`);
       }
       await sd.moveTo(tx, t, "assigned", actor(user), {
         assigned_to_user_id: String(user.id),
@@ -377,7 +399,7 @@ export async function selfAssignServiceTicket(id: string) {
         self_assigned: !me.isManager,
       }, `Taken from the queue by ${user.name}`);
       // The manager is told, and can override.
-      await notify(tx, companyId, (await managers(tx)).map((m) => m.id), `${user.name} took ${t.ticket_number}`, `${t.title} — reassign it from the service desk if needed.`, link(id), String(user.id));
+      await notify(tx, companyId, (await managers(tx, which)).map((m) => m.id), `${user.name} took ${t.ticket_number}`, `${t.title} — reassign it from the desk if needed.`, link(id, which), String(user.id));
       return `${t.ticket_number} is yours`;
     });
     bump();
@@ -389,7 +411,7 @@ export async function selfAssignServiceTicket(id: string) {
 
 /** The assignee (or the manager) is working this ticket. */
 async function requireWorker(tx: Tx, user: U, companyId: string, t: Record<string, unknown>) {
-  const me = await standingOf(tx, user, companyId);
+  const me = await standingOf(tx, user, companyId, deskOf(t));
   if (me.isManager) return me;
   if (String(t.assigned_to_user_id ?? "") !== String(user.id)) refuse(`${t.ticket_number} is assigned to ${t.assignee_name || "nobody yet"}.`);
   return me;
@@ -473,9 +495,9 @@ export async function escalateToDepartment(id: string, input: { kind: string; ti
            LEFT JOIN custom_roles cr ON cr.company_id = a.company_id AND lower(cr.name) = lower(COALESCE(a.role, u.role))
            WHERE COALESCE(cr.base_role, COALESCE(a.role, u.role)) = ${anyOf([...gate].filter((r) => !["SuperAdmin", "Admin"].includes(r)), "text[]")}
         `)) as unknown as Array<{ id: string }>;
-        await notify(tx, companyId, holders.map((h) => h.id), `${t.ticket_number} needs ${kind.department}`, `${input.title.trim()} — ${t.title}`, link(id), String(user.id));
+        await notify(tx, companyId, holders.map((h) => h.id), `${t.ticket_number} needs ${kind.department}`, `${input.title.trim()} — ${t.title}`, link(id, deskOf(t)), String(user.id));
       } else {
-        await notify(tx, companyId, (await managers(tx)).map((m) => m.id), `${t.ticket_number} escalated to the vendor`, input.title.trim(), link(id), String(user.id));
+        await notify(tx, companyId, (await managers(tx, deskOf(t))).map((m) => m.id), `${t.ticket_number} escalated to the vendor`, input.title.trim(), link(id, deskOf(t)), String(user.id));
       }
       return `${t.ticket_number} on hold — waiting on ${kind.department} (SLA paused)`;
     });
@@ -497,7 +519,7 @@ export async function completeSubTask(linkId: string, input: { outcome: "done" |
       if (!l) refuse("Sub-task not found.");
       if (l!.status !== "open") refuse("This sub-task is already closed.");
       const t = await ticketOr404(tx, String(l!.ticket_id));
-      const me = await standingOf(tx, user, companyId);
+      const me = await standingOf(tx, user, companyId, deskOf(t));
       const gate = DEPARTMENT_GATES[String(l!.kind)];
       const allowed =
         me.isManager ||
@@ -515,7 +537,7 @@ export async function completeSubTask(linkId: string, input: { outcome: "done" |
       }
       await notify(tx, companyId, [String(t.assigned_to_user_id ?? "")],
         `${t.ticket_number}: ${l!.department} ${input.outcome === "done" ? "done" : "cancelled"}`,
-        `${l!.title}${released ? " — the ticket is back in progress" : ""}`, link(String(t.id)), String(user.id));
+        `${l!.title}${released ? " — the ticket is back in progress" : ""}`, link(String(t.id), deskOf(t)), String(user.id));
       return `${l!.title}: ${input.outcome}${released ? ` — ${t.ticket_number} back in progress` : ""}`;
     });
     bump();
@@ -531,9 +553,10 @@ export async function completeSubTask(linkId: string, input: { outcome: "done" |
 export async function linkQuote(id: string, quoteNumber: string) {
   try {
     const msg = await withAuthorizedTenant([], async (tx, { user, companyId }) => {
+      const t = await ticketOr404(tx, id);
+      if (deskOf(t) === "support") refuse("Support tickets are not quoted.");
       const me = await standingOf(tx, user, companyId);
       const sales = await holdsGate(tx, user, companyId, INVOICE_WRITE_ROLES);
-      const t = await ticketOr404(tx, id);
       if (!me.isManager && !sales && String(t.assigned_to_user_id) !== String(user.id)) refuse("Sales, the technician or the manager links the quote.");
       const [q] = (await tx.execute(sql`
         SELECT id::text, quote_number, total::float8 AS total FROM quotes
@@ -621,7 +644,7 @@ export async function resolveServiceTicket(id: string, input: { resolutionNotes:
     if (!input.resolutionNotes?.trim()) return { success: false as const, error: "Describe the work done." };
     const msg = await withAuthorizedTenant([], async (tx, { user, companyId }) => {
       const t = await ticketOr404(tx, id);
-      if (String(t.assigned_to_user_id ?? "") !== String(user.id)) refuse("Only the assigned technician resolves the ticket.");
+      if (String(t.assigned_to_user_id ?? "") !== String(user.id)) refuse(`Only the assigned ${deskOf(t) === "support" ? "agent" : "technician"} resolves the ticket.`);
       if (!["in_progress", "assigned", "reopened", "escalated", "pending"].includes(String(t.status))) {
         refuse(`A ticket that is ${statusLabel(String(t.status)).toLowerCase()} cannot be resolved.`);
       }
@@ -633,7 +656,7 @@ export async function resolveServiceTicket(id: string, input: { resolutionNotes:
         hours_spent: hours,
         resolved_at: new Date(),
       }, "Resolved — report submitted for review");
-      await notify(tx, companyId, (await managers(tx)).map((m) => m.id), `${t.ticket_number} resolved — review the report`, `${user.name}: ${t.title}`, link(id), String(user.id));
+      await notify(tx, companyId, (await managers(tx, deskOf(t))).map((m) => m.id), `${t.ticket_number} resolved — review it`, `${user.name}: ${t.title}`, link(id, deskOf(t)), String(user.id));
       return `${t.ticket_number} submitted for review`;
     });
     bump();
@@ -650,11 +673,12 @@ export async function resolveServiceTicket(id: string, input: { resolutionNotes:
 export async function reviewServiceTicket(id: string, input: { decision: "approve" | "return"; billingClass?: string; billingReason?: string; comment?: string }) {
   try {
     const r = await withAuthorizedTenant([], async (tx, { user, companyId }) => {
-      const me = await standingOf(tx, user, companyId);
-      if (!me.isManager) refuse("Only the technical manager reviews ticket reports.");
       const t = await ticketOr404(tx, id);
+      const which = deskOf(t);
+      const me = await standingOf(tx, user, companyId, which);
+      if (!me.isManager) refuse(`Only the ${managerWord(which)} reviews resolved tickets.`);
       if (String(t.status) !== "pending_review") refuse("This ticket is not waiting for review.");
-      if (String(t.assigned_to_user_id) === String(user.id) && !me.isAdmin) refuse("Someone other than the technician who did the work reviews the report.");
+      if (String(t.assigned_to_user_id) === String(user.id) && !me.isAdmin) refuse("Someone other than the person who did the work reviews it.");
       if (input.decision === "return") {
         if (!input.comment?.trim()) refuse("Say what needs fixing.");
         await sd.moveTo(tx, t, "in_progress", actor(user), {
@@ -662,18 +686,19 @@ export async function reviewServiceTicket(id: string, input: { decision: "approv
           returned_count: Number(t.returned_count ?? 0) + 1,
           resolved_at: null,
         }, `Returned: ${input.comment!.trim()}`);
-        await notify(tx, companyId, [String(t.assigned_to_user_id)], `${t.ticket_number} returned to you`, input.comment!.trim(), link(id), String(user.id));
+        await notify(tx, companyId, [String(t.assigned_to_user_id)], `${t.ticket_number} returned to you`, input.comment!.trim(), link(id, which), String(user.id));
         return { msg: `${t.ticket_number} returned to ${t.assignee_name}`, token: null as string | null };
       }
-      const cls = billingClass(String(input.billingClass ?? ""));
-      if (!cls) refuse("Choose the billing class.");
-      if (cls!.needsReason && !input.billingReason?.trim()) refuse("Give the reason the survey fee is waived.");
-      if (cls!.coverage && cls!.coverage !== "none" && t.coverage !== cls!.coverage) {
+      // Support work is internal: no billing class.
+      const cls = which === "support" ? null : billingClass(String(input.billingClass ?? ""));
+      if (which === "technical" && !cls) refuse("Choose the billing class.");
+      if (cls && cls.needsReason && !input.billingReason?.trim()) refuse("Give the reason the survey fee is waived.");
+      if (cls && cls.coverage && cls.coverage !== "none" && t.coverage !== cls.coverage) {
         refuse(`This client has no active ${cls!.coverage} recorded for this ticket. Add it under Contracts, or choose another class.`);
       }
       const raw = randomBytes(24).toString("base64url");
       await sd.moveTo(tx, t, "pending_client", actor(user), {
-        billing_class: cls!.value,
+        billing_class: cls ? cls.value : null,
         billing_reason: (input.billingReason ?? "").trim(),
         reviewed_by_id: String(user.id),
         reviewed_by_name: user.name || "",
@@ -682,7 +707,11 @@ export async function reviewServiceTicket(id: string, input: { decision: "approv
         client_token_hash: createHash("sha256").update(raw).digest("hex"),
         client_confirm_sent_at: new Date(),
         client_reminded_at: null,
-      }, `Approved — ${cls!.label}. Sent to the client for confirmation.`);
+      }, cls ? `Approved — ${cls.label}. Sent to the client for confirmation.` : "Approved — sent to the requester for confirmation.");
+      // An internal requester confirms in the app as well as by the link.
+      if (t.created_by_id && String(t.created_by_id) !== String(user.id)) {
+        await notify(tx, companyId, [String(t.created_by_id)], `${t.ticket_number} is resolved — please confirm`, `${t.title}. Confirm it is fixed, or say what is still wrong.`, `/dashboard/helpdesk?ticket=${id}`);
+      }
       const url = `${APP_URL()}/service/confirm/${raw}`;
       await emailClient(
         String(t.requester_email ?? ""),
@@ -791,9 +820,9 @@ export async function cancelServiceTicket(id: string, reason: string, duplicateO
   try {
     if (!reason?.trim()) return { success: false as const, error: "Give the reason." };
     const msg = await withAuthorizedTenant([], async (tx, { user, companyId }) => {
-      const me = await standingOf(tx, user, companyId);
-      if (!me.isManager && !me.desk) refuse("The service desk or the technical manager cancels tickets.");
       const t = await ticketOr404(tx, id);
+      const me = await standingOf(tx, user, companyId, deskOf(t));
+      if (!me.isManager && !me.desk) refuse(`The service desk or the ${managerWord(deskOf(t))} cancels tickets.`);
       if (["closed", "invoiced", "closed_non_billable", "cancelled"].includes(String(t.status))) refuse("This ticket is already closed.");
       let mergedInto: string | null = null;
       if (duplicateOf?.trim()) {
@@ -869,6 +898,7 @@ export async function saveServiceContract(input: {
 
 export async function saveServiceDeskSettings(input: {
   ticketPrefix: string;
+  supportPrefix?: string;
   reminderDays: number;
   autocloseDays: number;
   selfAssignMax: string;
@@ -878,6 +908,7 @@ export async function saveServiceDeskSettings(input: {
   try {
     const s = {
       ticketPrefix: String(input.ticketPrefix ?? "").trim().toUpperCase().replace(/[^A-Z0-9-]/g, "") || "QSL-TKT",
+      supportPrefix: String(input.supportPrefix ?? "QSL-SUP").trim().toUpperCase().replace(/[^A-Z0-9-]/g, "") || "QSL-SUP",
       reminderDays: Math.floor(Number(input.reminderDays)),
       autocloseDays: Math.floor(Number(input.autocloseDays)),
       selfAssignMax: String(input.selfAssignMax),
@@ -890,7 +921,8 @@ export async function saveServiceDeskSettings(input: {
     if (!(s.quoteThreshold >= 0)) return { success: false as const, error: "Give a quote approval amount." };
     await withAuthorizedTenant([], async (tx, { user, companyId }) => {
       const me = await standingOf(tx, user, companyId);
-      if (!me.isManager && !me.isAdmin) refuse("Only the technical manager changes the service desk rules.");
+      const sup = await standingOf(tx, user, companyId, "support");
+      if (!me.isManager && !sup.isManager && !me.isAdmin) refuse("Only a desk manager changes the service desk rules.");
       await sd.saveSettings(tx, companyId, s);
     });
     bump();
@@ -911,4 +943,31 @@ export async function suggestBilling(coverage: string) {
 // Kept for screens that ask what a hold means.
 export async function isHold(status: string) {
   return HOLD_STATUSES.includes(status);
+}
+
+/**
+ * The requester confirms or rejects a resolved ticket from inside the app (the
+ * emailed link does the same for someone outside).
+ */
+export async function confirmAsRequester(id: string, input: { approve: boolean; comment?: string; rating?: number | null }) {
+  try {
+    const msg = await withAuthorizedTenant([], async (tx, { user }) => {
+      const t = await ticketOr404(tx, id);
+      if (String(t.created_by_id ?? "") !== String(user.id)) refuse("Only the person who raised the ticket confirms it.");
+      if (String(t.status) !== "pending_client") refuse("This ticket is not waiting for your confirmation.");
+      const { applyClientDecision } = await import("../serviceDeskPublic");
+      const r = await applyClientDecision(tx, t, {
+        name: String(user.name || "Requester"),
+        approve: Boolean(input.approve),
+        comment: String(input.comment ?? ""),
+        rating: input.rating ?? null,
+      });
+      if (!r.success) refuse(r.error);
+      return r.message;
+    });
+    bump();
+    return ok(msg);
+  } catch (err) {
+    return bad(err);
+  }
 }

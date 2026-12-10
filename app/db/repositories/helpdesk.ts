@@ -225,7 +225,16 @@ export interface CreateTicketInput {
 }
 
 export async function createTicket(tx: Tx, input: CreateTicketInput) {
-  const ticketNumber = await nextNumber(tx, input.companyId, "TKT");
+  // Each desk numbers its own tickets by month: QSL-TKT-2612-00087 for the
+  // Technical desk, QSL-SUP-2612-00012 for Support (company settings).
+  const [cfg] = (await tx.execute(sql`
+    SELECT sd_ticket_prefix, sd_support_ticket_prefix FROM company_settings WHERE company_id = ${input.companyId}::uuid
+  `)) as unknown as Array<{ sd_ticket_prefix: string; sd_support_ticket_prefix: string }>;
+  const technical = input.department === "Technical" || ["calibration", "inspection"].includes(String(input.ticketType));
+  const prefix = technical ? cfg?.sd_ticket_prefix || "QSL-TKT" : cfg?.sd_support_ticket_prefix || "QSL-SUP";
+  const now = new Date();
+  const yymm = `${String(now.getFullYear()).slice(2)}${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const ticketNumber = await nextNumber(tx, input.companyId, `${prefix}-${yymm}`);
 
   // Resolve the category to fold its name/priority onto the ticket.
   let categoryName = "";

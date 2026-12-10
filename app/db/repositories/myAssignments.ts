@@ -54,10 +54,12 @@ export async function listAssignmentsFor(tx: Tx, userId: string): Promise<Assign
                || CASE WHEN COALESCE(h.customer_name, '') <> '' THEN ' · ' || h.customer_name ELSE '' END,
              h.status, h.priority,
              COALESCE(h.resolution_due_at::date, h.due_date),
-             '/dashboard/helpdesk?ticket=' || h.id, h.updated_at
+             CASE WHEN h.department = 'Technical' OR h.ticket_type IN ('calibration', 'inspection')
+                  THEN '/dashboard/technical/tickets?ticket=' ELSE '/dashboard/support?ticket=' END || h.id,
+             h.updated_at
         FROM helpdesk_tickets h
        WHERE h.assigned_to_user_id = ${userId}
-         AND h.status NOT IN ('resolved','closed')
+         AND h.status NOT IN ('resolved', 'closed', 'invoiced', 'closed_non_billable', 'cancelled')
 
       UNION ALL
       SELECT 'project', pt.id::text, pr.project_number, pt.title,

@@ -16,6 +16,7 @@ const pv = (v: unknown) => (v instanceof Date ? v.toISOString() : v);
 
 export type SdSettings = {
   ticketPrefix: string;
+  supportPrefix: string;
   reminderDays: number;
   autocloseDays: number;
   selfAssignMax: string;
@@ -25,12 +26,13 @@ export type SdSettings = {
 
 export async function getSettings(tx: Tx, companyId: string): Promise<SdSettings> {
   const [r] = (await tx.execute(sql`
-    SELECT sd_ticket_prefix, sd_reminder_business_days, sd_autoclose_business_days,
+    SELECT sd_ticket_prefix, sd_support_ticket_prefix, sd_reminder_business_days, sd_autoclose_business_days,
            sd_self_assign_max_priority, sd_quote_approval_threshold, sd_support_email
       FROM company_settings WHERE company_id = ${companyId}::uuid
   `)) as unknown as Array<Record<string, unknown>>;
   return {
     ticketPrefix: String(r?.sd_ticket_prefix ?? "QSL-TKT"),
+    supportPrefix: String(r?.sd_support_ticket_prefix ?? "QSL-SUP"),
     reminderDays: Number(r?.sd_reminder_business_days ?? 2),
     autocloseDays: Number(r?.sd_autoclose_business_days ?? 5),
     selfAssignMax: String(r?.sd_self_assign_max_priority ?? "medium"),
@@ -41,12 +43,13 @@ export async function getSettings(tx: Tx, companyId: string): Promise<SdSettings
 
 export async function saveSettings(tx: Tx, companyId: string, s: SdSettings) {
   await tx.execute(sql`
-    INSERT INTO company_settings (company_id, sd_ticket_prefix, sd_reminder_business_days,
+    INSERT INTO company_settings (company_id, sd_ticket_prefix, sd_support_ticket_prefix, sd_reminder_business_days,
       sd_autoclose_business_days, sd_self_assign_max_priority, sd_quote_approval_threshold, sd_support_email)
-    VALUES (${companyId}::uuid, ${s.ticketPrefix}, ${s.reminderDays}, ${s.autocloseDays},
+    VALUES (${companyId}::uuid, ${s.ticketPrefix}, ${s.supportPrefix}, ${s.reminderDays}, ${s.autocloseDays},
       ${s.selfAssignMax}, ${s.quoteThreshold}, ${s.supportEmail})
     ON CONFLICT (company_id) DO UPDATE SET
       sd_ticket_prefix = EXCLUDED.sd_ticket_prefix,
+      sd_support_ticket_prefix = EXCLUDED.sd_support_ticket_prefix,
       sd_reminder_business_days = EXCLUDED.sd_reminder_business_days,
       sd_autoclose_business_days = EXCLUDED.sd_autoclose_business_days,
       sd_self_assign_max_priority = EXCLUDED.sd_self_assign_max_priority,
@@ -72,6 +75,7 @@ export async function logHistory(
 
 const TICKET_COLS = sql`
   t.id::text, t.ticket_number, t.title, t.description, t.priority, t.status, t.source, t.ticket_type,
+  t.department, t.category_name,
   t.customer_name, t.requester_name, t.requester_email, t.party_id::text, t.site, t.asset_ref,
   t.coverage, t.contract_id::text, t.coverage_ref, t.billing_class, t.billing_reason,
   t.assigned_to_user_id, t.assignee_name, t.self_assigned, t.hold_reason,
@@ -94,6 +98,24 @@ export async function listTickets(tx: Tx, technicalUserIds: string[] = []) {
        AND (t.department = 'Technical'
             OR t.ticket_type IN ('calibration', 'inspection')
             OR t.assigned_to_user_id = ${anyOf(technicalUserIds, "text[]")})
+     ORDER BY CASE WHEN t.status = ${anyOf(OPEN_STATUSES, "text[]")} THEN 0 ELSE 1 END,
+              CASE t.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
+              t.created_at DESC
+     LIMIT 1000
+  `)) as unknown as Array<Record<string, unknown>>;
+}
+
+/** The Support desk's tickets: every help desk ticket that is not the Technical desk's. */
+export async function listSupportTickets(tx: Tx, technicalUserIds: string[] = []) {
+  return (await tx.execute(sql`
+    SELECT ${TICKET_COLS},
+           (SELECT count(*)::int FROM helpdesk_ticket_links l
+             WHERE l.ticket_id = t.id AND l.status = 'open' AND l.blocks_ticket) AS open_links
+      FROM helpdesk_tickets t
+     WHERE t.merged_into_id IS NULL
+       AND NOT (t.department = 'Technical'
+                OR t.ticket_type IN ('calibration', 'inspection')
+                OR (t.assigned_to_user_id IS NOT NULL AND t.assigned_to_user_id = ${anyOf(technicalUserIds.length ? technicalUserIds : ["-"], "text[]")}))
      ORDER BY CASE WHEN t.status = ${anyOf(OPEN_STATUSES, "text[]")} THEN 0 ELSE 1 END,
               CASE t.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
               t.created_at DESC
@@ -335,7 +357,12 @@ export async function saveContract(
  * The technical manager's tiles: workload, queue aging, SLA, departments,
  * awaiting client, closed-not-billed, quality, contract consumption, problems.
  */
-export async function dashboard(tx: Tx) {
+export async function dashboard(tx: Tx, which: "technical" | "support" = "technical", technicalUserIds: string[] = []) {
+  // One desk's tickets: the Technical desk's, or everything else (Support).
+  const isTech = sql`(department = 'Technical' OR ticket_type IN ('calibration', 'inspection')
+    OR (assigned_to_user_id IS NOT NULL AND assigned_to_user_id = ${anyOf(technicalUserIds.length ? technicalUserIds : ["-"], "text[]")}))`;
+  const mine = which === "technical" ? isTech : sql`NOT ${isTech}`;
+  const desk = sql`(SELECT * FROM helpdesk_tickets WHERE ${mine})`;
   const workload = await tx.execute(sql`
     SELECT COALESCE(assignee_name, '') AS name, assigned_to_user_id AS id,
            count(*) FILTER (WHERE status IN ('assigned', 'triaged', 'reopened'))::int AS assigned,
@@ -344,7 +371,7 @@ export async function dashboard(tx: Tx) {
            count(*) FILTER (WHERE resolution_due_at < now() AND sla_paused_at IS NULL AND resolved_at IS NULL
                               AND status NOT IN ('pending_review', 'pending_client'))::int AS overdue,
            COALESCE(sum(hours_spent) FILTER (WHERE updated_at > date_trunc('week', now())), 0)::float8 AS hours_week
-      FROM helpdesk_tickets
+      FROM ${desk} helpdesk_tickets
      WHERE assigned_to_user_id IS NOT NULL AND status = ${anyOf(OPEN_STATUSES, "text[]")} AND merged_into_id IS NULL
      GROUP BY 1, 2 ORDER BY overdue DESC, count(*) DESC
   `);
@@ -353,7 +380,7 @@ export async function dashboard(tx: Tx) {
            extract(epoch FROM now() - COALESCE(
              (SELECT max(h.occurred_at) FROM helpdesk_history h WHERE h.ticket_id = t.id AND h.action = 'status_changed'),
              t.created_at)) / 3600 AS hours_in_status
-      FROM helpdesk_tickets t
+      FROM ${desk} t
      WHERE assigned_to_user_id IS NULL AND status IN ('new', 'triaged', 'reopened') AND merged_into_id IS NULL
        AND (department = 'Technical' OR ticket_type IN ('calibration', 'inspection'))
      ORDER BY created_at LIMIT 50
@@ -363,7 +390,7 @@ export async function dashboard(tx: Tx) {
            count(*) FILTER (WHERE first_response_at IS NOT NULL AND first_response_at > response_due_at)::int AS resp_breached,
            count(*) FILTER (WHERE resolved_at IS NOT NULL AND resolved_at <= resolution_due_at)::int AS res_met,
            count(*) FILTER (WHERE resolved_at IS NOT NULL AND resolved_at > resolution_due_at)::int AS res_breached
-      FROM helpdesk_tickets WHERE created_at > now() - interval '90 days'
+      FROM ${desk} helpdesk_tickets WHERE created_at > now() - interval '90 days'
   `)) as unknown as Array<Record<string, number>>;
   const slaByPriority = await tx.execute(sql`
     SELECT priority,
@@ -371,26 +398,27 @@ export async function dashboard(tx: Tx) {
            count(*) FILTER (WHERE resolved_at IS NOT NULL AND resolved_at > resolution_due_at)::int AS breached,
            count(*) FILTER (WHERE resolved_at IS NULL AND resolution_due_at < now() AND sla_paused_at IS NULL
                               AND status = ${anyOf(OPEN_STATUSES, "text[]")})::int AS overdue
-      FROM helpdesk_tickets WHERE created_at > now() - interval '90 days' GROUP BY 1
+      FROM ${desk} helpdesk_tickets WHERE created_at > now() - interval '90 days' GROUP BY 1
   `);
   const departments = await tx.execute(sql`
     SELECT l.kind, count(*) FILTER (WHERE l.status = 'open')::int AS open,
            COALESCE(avg(extract(epoch FROM COALESCE(l.done_at, now()) - l.created_at) / 3600), 0)::float8 AS avg_hours
       FROM helpdesk_ticket_links l
+      JOIN ${desk} dt ON dt.id = l.ticket_id
      WHERE l.kind IN ('stores', 'procurement', 'resources', 'fleet', 'finance', 'vendor')
        AND l.created_at > now() - interval '90 days'
      GROUP BY 1 ORDER BY open DESC
   `);
   const awaitingClient = await tx.execute(sql`
     SELECT id::text, ticket_number, title, customer_name, client_confirm_sent_at, client_reminded_at
-      FROM helpdesk_tickets WHERE status = 'pending_client' ORDER BY client_confirm_sent_at LIMIT 50
+      FROM ${desk} helpdesk_tickets WHERE status = 'pending_client' ORDER BY client_confirm_sent_at LIMIT 50
   `);
   const [autoClosed] = (await tx.execute(sql`
-    SELECT count(*)::int AS n FROM helpdesk_tickets WHERE auto_closed AND closed_at > now() - interval '30 days'
+    SELECT count(*)::int AS n FROM ${desk} helpdesk_tickets WHERE auto_closed AND closed_at > now() - interval '30 days'
   `)) as unknown as Array<{ n: number }>;
   const notBilled = await tx.execute(sql`
     SELECT id::text, ticket_number, title, customer_name, billing_class, closed_at
-      FROM helpdesk_tickets WHERE status = 'closed' AND invoice_id IS NULL ORDER BY closed_at LIMIT 100
+      FROM ${desk} helpdesk_tickets WHERE status = 'closed' AND invoice_id IS NULL ORDER BY closed_at LIMIT 100
   `);
   const [quality] = (await tx.execute(sql`
     SELECT count(*) FILTER (WHERE status IN ('closed', 'invoiced', 'closed_non_billable'))::int AS closed,
@@ -400,13 +428,13 @@ export async function dashboard(tx: Tx) {
            COALESCE(avg(extract(epoch FROM resolved_at - created_at) / 3600) FILTER (WHERE resolved_at IS NOT NULL), 0)::float8 AS mttr_hours,
            COALESCE(avg(satisfaction_rating) FILTER (WHERE satisfaction_rating IS NOT NULL), 0)::float8 AS rating,
            count(*) FILTER (WHERE satisfaction_rating IS NOT NULL)::int AS ratings
-      FROM helpdesk_tickets WHERE created_at > now() - interval '90 days'
+      FROM ${desk} helpdesk_tickets WHERE created_at > now() - interval '90 days'
   `)) as unknown as Array<Record<string, number>>;
-  const contracts = await listContracts(tx);
+  const contracts = which === "technical" ? await listContracts(tx) : [];
   const problems = await tx.execute(sql`
     SELECT COALESCE(NULLIF(asset_ref, ''), site) AS subject, customer_name, count(*)::int AS incidents,
            array_agg(ticket_number ORDER BY created_at DESC) AS tickets
-      FROM helpdesk_tickets
+      FROM ${desk} helpdesk_tickets
      WHERE created_at > now() - interval '90 days' AND ticket_type IN ('incident', 'problem', 'service_request')
        AND (asset_ref <> '' OR site <> '')
      GROUP BY 1, 2 HAVING count(*) >= 3 ORDER BY 3 DESC LIMIT 20

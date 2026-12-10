@@ -19,7 +19,7 @@ import {
 } from "@/components/erp-ui";
 import Link from "next/link";
 import { createTask, setTaskStatus, deleteTask } from "@/app/db/actions/tasks-actions";
-import { setTicketStatus } from "@/app/db/actions/helpdesk-actions";
+import { statusLabel } from "@/lib/service-desk";
 
 // ── vocab ─────────────────────────────────────────────────────────────────────
 const PRIORITY = {
@@ -269,7 +269,7 @@ function MyAssignments({ items, sourceFilter, setSourceFilter, onChanged }) {
   const overdue = items.filter((a) => a.overdue).length;
 
   async function setStatus(a, status) {
-    const res = a.source === "task" ? await setTaskStatus(a.id, status) : await setTicketStatus(a.id, status);
+    const res = await setTaskStatus(a.id, status);
     if (res?.error) return toast.error(res.error);
     toast.success(res.message);
     onChanged();
@@ -313,7 +313,10 @@ function MyAssignments({ items, sourceFilter, setSourceFilter, onChanged }) {
           <span key="d" style={{ color: a.overdue ? "#C00000" : "var(--foreground)", fontWeight: a.overdue ? 700 : 400 }}>
             {a.dueDate ? fmt.date(a.dueDate) : "—"}{a.overdue ? " · overdue" : ""}
           </span>,
-          a.source === "task" || a.source === "ticket" ? (
+          a.source === "ticket" ? (
+            // A ticket moves through its desk's workflow, opened from "Open →".
+            <Badge key="st" variant="blue">{statusLabel(a.status)}</Badge>
+          ) : a.source === "task" ? (
             <select
               key="st"
               value={a.status}

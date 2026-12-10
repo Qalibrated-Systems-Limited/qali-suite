@@ -99,6 +99,7 @@ import { reportModulesFor } from "@/lib/reports/catalog";
 // `can` rather than another canSeeXNav helper: GR/IR is read by procurement
 // AND finance, which is a capability and not a menu group.
 import { can } from "@/lib/capabilities";
+import { HELPDESK_WRITE_ROLES } from "@/lib/utils/role-gates";
 
 // ============================================
 // DEPARTMENTS
@@ -921,11 +922,21 @@ export const getNavigationGroups = (user) => {
     // ICT: service desk and the integration plumbing live together — the
     // department's "keep the lights on" bucket.
     type: "group",
-    label: "IT & Integrations",
+    label: "IT & Support",
     icon: Plug,
     id: "it-service",
     defaultOpen: false,
     items: [
+      // The Support desk runs the same workflow as the Technical service
+      // desk: logged → triaged → assigned → worked → reviewed → confirmed by
+      // the requester. Anyone raises a ticket from Shared Services → Help Desk.
+      {
+        icon: LifeBuoy,
+        label: "Support desk",
+        id: "support-desk",
+        href: "/dashboard/support",
+        hidden: !navRules.roleAllowed(user?.role, [...HELPDESK_WRITE_ROLES]) && !["it", "ict", "support", "customer service"].includes(String(user?.department ?? "").trim().toLowerCase()),
+      },
       {
         icon: Plug,
         label: "Integrations",

@@ -36,8 +36,56 @@ const ghost = `${btn} border border-border bg-background hover:bg-muted`;
 const when = (d) => (d ? new Date(d).toLocaleString("en-KE", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
 const CLOSED = ["closed", "invoiced", "closed_non_billable", "cancelled"];
 
-function Pill({ status }) {
-  return <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${TONE[STATUSES[status]?.tone] ?? TONE.muted}`}>{statusLabel(status)}</span>;
+// On the Support desk nothing is billed: "Closed — non-billable" is just "Closed",
+// and the client is the requester.
+const deskLabel = (status, support) =>
+  support
+    ? status === "closed_non_billable" || status === "closed" ? "Closed" : statusLabel(status).replace("client", "requester")
+    : statusLabel(status);
+
+function Pill({ status, support }) {
+  return <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${TONE[STATUSES[status]?.tone] ?? TONE.muted}`}>{deskLabel(status, support)}</span>;
+}
+
+/** The workflow, step by step, with how many tickets are at each step. */
+const STAGES = (support) => [
+  { id: "logged", label: "Logged", match: ["new"] },
+  { id: "triaged", label: "Triaged", match: ["triaged"] },
+  { id: "assigned", label: "Assigned", match: ["assigned", "reopened"] },
+  { id: "working", label: "In progress", match: ["in_progress", "escalated"] },
+  { id: "hold", label: "On hold", match: ["on_hold_department", "on_hold_quote", "on_hold_client", "pending"] },
+  { id: "review", label: "Manager review", match: ["pending_review", "resolved"] },
+  { id: "confirm", label: support ? "Requester confirms" : "Client confirms", match: ["pending_client"] },
+  ...(support ? [] : [{ id: "invoice", label: "To invoice", match: ["closed"] }]),
+  { id: "done", label: "Closed", match: support ? ["closed", "closed_non_billable", "invoiced"] : ["invoiced", "closed_non_billable"] },
+];
+
+function StepBar({ tickets, support, active, onPick }) {
+  const stages = STAGES(support);
+  return (
+    <ol className="flex gap-1 overflow-x-auto pb-1" aria-label="Workflow steps">
+      {stages.map((st, i) => {
+        const n = tickets.filter((t) => st.match.includes(t.status)).length;
+        const on = active === st.id;
+        return (
+          <li key={st.id} className="shrink-0">
+            <button
+              type="button"
+              onClick={() => onPick(on ? null : st.id)}
+              aria-pressed={on}
+              className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition ${on ? "border-primary bg-primary/5" : "border-border bg-card hover:bg-muted/50"}`}
+            >
+              <span className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${on ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}>{i + 1}</span>
+              <span>
+                <span className="block font-medium">{st.label}</span>
+                <span className="block tabular-nums text-muted-foreground">{n}</span>
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ol>
+  );
 }
 function PBadge({ p }) {
   return <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${P_TONE[p] ?? P_TONE.medium}`}>{priorityCode(p)}</span>;
@@ -79,9 +127,12 @@ function Label({ text, children }) {
 }
 
 // ── New ticket ─────────────────────────────────────────────────────────────
+const SUPPORT_AREAS = ["IT", "Facilities", "Finance", "HR", "HSE", "Admin", "Other"];
+
 function NewTicket({ data, onClose, onDone }) {
   const me = data.me;
-  const [f, setF] = useState({ title: "", description: "", partyId: "", customerName: "", requesterName: "", requesterEmail: "", site: "", assetRef: "", ticketType: "service_request", priority: "medium", channel: me.desk ? "phone" : "technician", takeIt: !me.desk && me.isTechnician });
+  const support = data.desk === "support";
+  const [f, setF] = useState({ title: "", description: "", partyId: "", customerName: "", requesterName: "", requesterEmail: "", site: "", assetRef: "", ticketType: support ? "incident" : "service_request", priority: "medium", channel: me.desk ? "phone" : "technician", takeIt: !me.desk && me.isTechnician, department: "IT", desk: data.desk });
   const [busy, start] = useTransition();
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
   const coverage = f.partyId ? data.contracts.filter((c) => c.party_id === f.partyId && c.is_active && new Date(c.ends_on) >= new Date()) : [];
@@ -89,17 +140,25 @@ function NewTicket({ data, onClose, onDone }) {
     <Modal title="New ticket" onClose={onClose} wide>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="sm:col-span-2"><Label text="What is the request? *"><input className={field} value={f.title} onChange={set("title")} placeholder="e.g. Weighbridge at Athi River showing zero drift" /></Label></div>
-        <Label text="Client">
-          <select className={field} value={f.partyId} onChange={set("partyId")}>
-            <option value="">— Not a listed client —</option>
-            {data.customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
-        </Label>
-        {!f.partyId && <Label text="Client name"><input className={field} value={f.customerName} onChange={set("customerName")} /></Label>}
+        {support ? (
+          <Label text="Area">
+            <select className={field} value={f.department} onChange={set("department")}>{SUPPORT_AREAS.map((a) => <option key={a} value={a}>{a}</option>)}</select>
+          </Label>
+        ) : (
+          <>
+            <Label text="Client">
+              <select className={field} value={f.partyId} onChange={set("partyId")}>
+                <option value="">— Not a listed client —</option>
+                {data.customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </Label>
+            {!f.partyId && <Label text="Client name"><input className={field} value={f.customerName} onChange={set("customerName")} /></Label>}
+          </>
+        )}
         <Label text="Requester name"><input className={field} value={f.requesterName} onChange={set("requesterName")} /></Label>
         <Label text="Requester email (acknowledgement and confirmation go here)"><input className={field} type="email" value={f.requesterEmail} onChange={set("requesterEmail")} /></Label>
-        <Label text="Site"><input className={field} value={f.site} onChange={set("site")} /></Label>
-        <Label text="Asset or weighbridge"><input className={field} value={f.assetRef} onChange={set("assetRef")} /></Label>
+        <Label text={support ? "Location / office" : "Site"}><input className={field} value={f.site} onChange={set("site")} /></Label>
+        <Label text={support ? "Device or system" : "Asset or weighbridge"}><input className={field} value={f.assetRef} onChange={set("assetRef")} /></Label>
         <Label text="Type">
           <select className={field} value={f.ticketType} onChange={set("ticketType")}>{TICKET_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</select>
         </Label>
@@ -111,7 +170,7 @@ function NewTicket({ data, onClose, onDone }) {
         </Label>
         <div className="sm:col-span-2"><Label text="Details"><textarea className={field} rows={3} value={f.description} onChange={set("description")} /></Label></div>
       </div>
-      {f.partyId && (
+      {!support && f.partyId && (
         <p className={`mt-3 rounded-md px-3 py-2 text-xs ${coverage.length ? "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300" : "bg-muted text-muted-foreground"}`}>
           {coverage.length ? `Active ${coverage.map((c) => `${c.kind} ${c.reference} (to ${c.ends_on})`).join(", ")} — the ticket will be checked against it.` : "No active contract or warranty for this client — the work will be billable."}
         </p>
@@ -119,7 +178,7 @@ function NewTicket({ data, onClose, onDone }) {
       {me.isTechnician && (
         <label className="mt-3 flex items-center gap-2 text-sm">
           <input type="checkbox" checked={f.takeIt} onChange={set("takeIt")} className="h-4 w-4" />
-          I received this directly and will take it (P1–P2 above the self-assign limit go to the manager)
+          I received this directly and will take it (above the self-assign limit it goes to the manager)
         </label>
       )}
       <div className="mt-4 flex justify-end gap-2">
@@ -161,7 +220,9 @@ function TicketPanel({ id, data, onClose, onChanged }) {
   const open = !CLOSED.includes(t.status);
   const canSelf = me.isTechnician && !t.assigned_to_user_id && ["new", "triaged", "reopened"].includes(t.status) && (me.isManager || PRIORITY_RANK[t.priority] <= PRIORITY_RANK[data.settings.selfAssignMax]);
   const quoteLink = d.links.find((l) => l.kind === "quote" && l.status === "open");
-  const sales = me.isManager || me.desk;
+  const support = data.desk === "support";
+  const sales = !support && (me.isManager || me.desk);
+  const worker_ = support ? "agent" : "technician";
 
   return (
     <Modal title={`${t.ticket_number}`} onClose={onClose} wide>
@@ -169,21 +230,25 @@ function TicketPanel({ id, data, onClose, onChanged }) {
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
             <p className="text-base font-semibold">{t.title}</p>
-            <p className="text-xs text-muted-foreground">{[t.customer_name, t.site, t.asset_ref].filter(Boolean).join(" · ") || "No client recorded"}</p>
+            <p className="text-xs text-muted-foreground">{[support ? t.department : t.customer_name, t.site, t.asset_ref].filter(Boolean).join(" · ") || (support ? "—" : "No client recorded")}</p>
           </div>
-          <div className="flex items-center gap-2"><PBadge p={t.priority} /><Pill status={t.status} /></div>
+          <div className="flex items-center gap-2"><PBadge p={t.priority} /><Pill status={t.status} support={support} /></div>
         </div>
 
         <div className="grid gap-x-4 gap-y-1 rounded-lg bg-muted/40 p-3 text-xs sm:grid-cols-3">
-          <p><span className="text-muted-foreground">Technician </span>{t.assignee_name || "—"}{t.self_assigned ? " (self-assigned)" : ""}</p>
-          <p><span className="text-muted-foreground">Coverage </span>{t.coverage === "none" ? "No contract" : `${t.coverage} ${t.coverage_ref}`}</p>
+          <p><span className="text-muted-foreground">{support ? "Agent" : "Technician"} </span>{t.assignee_name || "—"}{t.self_assigned ? " (self-assigned)" : ""}</p>
+          {support ? (
+            <p><span className="text-muted-foreground">Area </span>{t.department || t.category_name || "—"}</p>
+          ) : (
+            <p><span className="text-muted-foreground">Coverage </span>{t.coverage === "none" ? "No contract" : `${t.coverage} ${t.coverage_ref}`}</p>
+          )}
           <p><span className="text-muted-foreground">Requester </span>{t.requester_name || t.requester_email || "—"}</p>
           <p><span className="text-muted-foreground">Logged </span>{when(t.created_at)} by {t.created_by_name}</p>
           <p><span className="text-muted-foreground">Resolution due </span>{when(t.resolution_due_at)}{t.sla_paused_at ? " (paused)" : ""}</p>
-          <p><span className="text-muted-foreground">Billing </span>{billingClass(t.billing_class)?.label ?? "set at review"}</p>
+          {!support && <p><span className="text-muted-foreground">Billing </span>{billingClass(t.billing_class)?.label ?? "set at review"}</p>}
           {t.hold_reason && <p className="sm:col-span-3"><span className="text-muted-foreground">Waiting on </span>{t.hold_reason}</p>}
           {t.review_comment && <p className="sm:col-span-3"><span className="text-muted-foreground">Manager </span>{t.review_comment}</p>}
-          {t.client_rejection && <p className="sm:col-span-3 text-red-700 dark:text-red-400"><span className="text-muted-foreground">Client said </span>{t.client_rejection}</p>}
+          {t.client_rejection && <p className="sm:col-span-3 text-red-700 dark:text-red-400"><span className="text-muted-foreground">{support ? "Requester" : "Client"} said </span>{t.client_rejection}</p>}
         </div>
         {t.description && <p className="whitespace-pre-wrap text-sm">{t.description}</p>}
 
@@ -195,19 +260,19 @@ function TicketPanel({ id, data, onClose, onChanged }) {
           {worker && ["in_progress", "assigned", "reopened"].includes(t.status) && (
             <>
               <button className={ghost} onClick={() => setForm({ kind: "dept", deptKind: "stores", title: "", refNumber: "", note: "" })}><Building2 className="h-4 w-4" /> Escalate to a department</button>
-              <button className={ghost} onClick={() => setForm({ kind: "hold", reason: "" })}><PauseCircle className="h-4 w-4" /> Waiting on client</button>
+              <button className={ghost} onClick={() => setForm({ kind: "hold", reason: "" })}><PauseCircle className="h-4 w-4" /> Waiting on {support ? "requester" : "client"}</button>
             </>
           )}
-          {(worker || sales) && ["in_progress", "assigned", "triaged", "reopened"].includes(t.status) && <button className={ghost} onClick={() => setForm({ kind: "quote", number: "" })}><FileText className="h-4 w-4" /> Link quotation</button>}
+          {!support && (worker || sales) && ["in_progress", "assigned", "triaged", "reopened"].includes(t.status) && <button className={ghost} onClick={() => setForm({ kind: "quote", number: "" })}><FileText className="h-4 w-4" /> Link quotation</button>}
           {t.status === "on_hold_quote" && (worker || sales) && (
             <>
               <button className={primary} disabled={busy} onClick={() => setForm({ kind: "quoteDecision", decision: "accepted", detail: "" })}><CheckCircle2 className="h-4 w-4" /> Client accepted</button>
               <button className={ghost} onClick={() => setForm({ kind: "quoteDecision", decision: "declined", detail: "" })}><Ban className="h-4 w-4" /> Client declined</button>
             </>
           )}
-          {mine && ["in_progress", "assigned", "reopened"].includes(t.status) && <button className={primary} onClick={() => setForm({ kind: "resolve", resolutionNotes: t.resolution_notes || "", rootCause: t.root_cause || "", hoursSpent: t.hours_spent || "" })}><CheckCircle2 className="h-4 w-4" /> Resolve & submit report</button>}
-          {me.isManager && t.status === "pending_review" && <button className={primary} onClick={() => setForm({ kind: "review", decision: "approve", billingClass: suggestedBillingClass(t.coverage), billingReason: "", comment: "" })}><ShieldCheck className="h-4 w-4" /> Review report</button>}
-          {worker && t.status === "pending_client" && <button className={ghost} onClick={() => setForm({ kind: "onsite", signedBy: "" })}><CheckCircle2 className="h-4 w-4" /> Client signed on site</button>}
+          {mine && ["in_progress", "assigned", "reopened"].includes(t.status) && <button className={primary} onClick={() => setForm({ kind: "resolve", resolutionNotes: t.resolution_notes || "", rootCause: t.root_cause || "", hoursSpent: t.hours_spent || "" })}><CheckCircle2 className="h-4 w-4" /> Resolve & submit</button>}
+          {me.isManager && t.status === "pending_review" && <button className={primary} onClick={() => setForm({ kind: "review", decision: "approve", billingClass: support ? "" : suggestedBillingClass(t.coverage), billingReason: "", comment: "" })}><ShieldCheck className="h-4 w-4" /> Review</button>}
+          {worker && t.status === "pending_client" && <button className={ghost} onClick={() => setForm({ kind: "onsite", signedBy: "" })}><CheckCircle2 className="h-4 w-4" /> {support ? "Requester confirmed in person" : "Client signed on site"}</button>}
           {t.status === "closed" && !t.invoice_id && me.canInvoice && (
             <>
               {t.quote_id && <button className={primary} disabled={busy} onClick={() => run(invoiceServiceTicket, id)}><Receipt className="h-4 w-4" /> Convert quote to draft invoice</button>}
@@ -274,7 +339,7 @@ function TicketPanel({ id, data, onClose, onChanged }) {
                   <Label text="Root cause"><input className={field} value={form.rootCause} onChange={(e) => setForm({ ...form, rootCause: e.target.value })} /></Label>
                   <Label text="Hours spent"><input className={field} inputMode="decimal" value={form.hoursSpent} onChange={(e) => setForm({ ...form, hoursSpent: e.target.value })} /></Label>
                 </div>
-                <p className="text-xs text-muted-foreground">The report is compiled from everything on the ticket and goes to the technical manager for review. It is not closed until the client confirms.</p>
+                <p className="text-xs text-muted-foreground">The report is compiled from everything on the ticket and goes to the {support ? "desk manager" : "technical manager"} for review. It is not closed until the {support ? "requester" : "client"} confirms.</p>
                 <button className={primary} disabled={busy || !form.resolutionNotes.trim()} onClick={() => run(resolveServiceTicket, id, { resolutionNotes: form.resolutionNotes, rootCause: form.rootCause, hoursSpent: Number(form.hoursSpent) || 0 })}>Submit for review</button>
               </>
             )}
@@ -282,10 +347,10 @@ function TicketPanel({ id, data, onClose, onChanged }) {
               <>
                 <div className="flex gap-4 text-sm">
                   {["approve", "return"].map((v) => (
-                    <label key={v} className="flex items-center gap-1.5"><input type="radio" checked={form.decision === v} onChange={() => setForm({ ...form, decision: v })} /> {v === "approve" ? "Approve and send to the client" : "Return to the technician"}</label>
+                    <label key={v} className="flex items-center gap-1.5"><input type="radio" checked={form.decision === v} onChange={() => setForm({ ...form, decision: v })} /> {v === "approve" ? `Approve and send to the ${support ? "requester" : "client"}` : `Return to the ${worker_}`}</label>
                   ))}
                 </div>
-                {form.decision === "approve" && (
+                {form.decision === "approve" && !support && (
                   <>
                     <Label text="Billing class *">
                       <select className={field} value={form.billingClass} onChange={(e) => setForm({ ...form, billingClass: e.target.value })}>
@@ -307,7 +372,7 @@ function TicketPanel({ id, data, onClose, onChanged }) {
             )}
             {form.kind === "onsite" && (
               <>
-                <Label text="Who signed the job card? *"><input className={field} value={form.signedBy} onChange={(e) => setForm({ ...form, signedBy: e.target.value })} /></Label>
+                <Label text={support ? "Who confirmed it? *" : "Who signed the job card? *"}><input className={field} value={form.signedBy} onChange={(e) => setForm({ ...form, signedBy: e.target.value })} /></Label>
                 <button className={primary} disabled={busy || !form.signedBy.trim()} onClick={() => run(confirmOnSite, id, form.signedBy)}>Record and close</button>
               </>
             )}
@@ -383,9 +448,10 @@ function TicketPanel({ id, data, onClose, onChanged }) {
 }
 
 // ── Manager dashboard ──────────────────────────────────────────────────────
-function Dashboard({ onOpen }) {
+function Dashboard({ onOpen, desk = "technical" }) {
   const [d, setD] = useState(null);
-  useEffect(() => { getServiceDashboard().then((r) => (r.success ? setD(r) : toast.error(r.error))); }, []);
+  const support = desk === "support";
+  useEffect(() => { getServiceDashboard(desk).then((r) => (r.success ? setD(r) : toast.error(r.error))); }, [desk]);
   if (!d) return <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</p>;
   const q = d.quality || {};
   const pct = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : "—");
@@ -404,7 +470,7 @@ function Dashboard({ onOpen }) {
   );
   return (
     <div className="grid gap-3 lg:grid-cols-2">
-      <Card title="Workload by technician">
+      <Card title={`Workload by ${support ? "agent" : "technician"}`}>
         <table className="w-full text-xs">
           <thead className="text-left text-muted-foreground"><tr><th>Technician</th><th>Assigned</th><th>In progress</th><th>On hold</th><th>Overdue</th><th>Hours (week)</th></tr></thead>
           <tbody>{d.workload.map((w) => <tr key={w.id}><td>{w.name}</td><td>{w.assigned}</td><td>{w.in_progress}</td><td>{w.on_hold}</td><td className={w.overdue ? "font-semibold text-red-600" : ""}>{w.overdue}</td><td>{Number(w.hours_week).toFixed(1)}</td></tr>)}</tbody>
@@ -424,14 +490,16 @@ function Dashboard({ onOpen }) {
         {d.departments.length === 0 && <p className="text-xs text-muted-foreground">No department sub-tasks in 90 days.</p>}
         {d.departments.map((x) => <p key={x.kind} className="text-xs"><span className="font-medium capitalize">{x.kind}</span> — {x.open} open · average {Math.round(x.avg_hours)}h</p>)}
       </Card>
-      <Card title={`Awaiting client · ${d.awaitingClient.length} (auto-closed this month: ${d.autoClosed})`}>
+      <Card title={`Awaiting ${support ? "requester" : "client"} · ${d.awaitingClient.length} (auto-closed this month: ${d.autoClosed})`}>
         {d.awaitingClient.map((t) => <Row key={t.id} t={t} />)}
         {d.awaitingClient.length === 0 && <p className="text-xs text-muted-foreground">Nothing waiting.</p>}
       </Card>
-      <Card title={`Closed but not billed · ${d.notBilled.length}`}>
-        {d.notBilled.map((t) => <Row key={t.id} t={t} />)}
-        {d.notBilled.length === 0 && <p className="text-xs text-muted-foreground">No revenue leaking.</p>}
-      </Card>
+      {!support && (
+        <Card title={`Closed but not billed · ${d.notBilled.length}`}>
+          {d.notBilled.map((t) => <Row key={t.id} t={t} />)}
+          {d.notBilled.length === 0 && <p className="text-xs text-muted-foreground">No revenue leaking.</p>}
+        </Card>
+      )}
       <Card title="Quality (90 days)">
         <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
           <p><span className="block text-lg font-bold">{pct(q.first_time, q.closed)}</span>First-time fix</p>
@@ -440,10 +508,10 @@ function Dashboard({ onOpen }) {
           <p><span className="block text-lg font-bold">{q.ratings ? Number(q.rating).toFixed(1) : "—"}</span>Client rating ({q.ratings ?? 0})</p>
         </div>
       </Card>
-      <Card title="Contract consumption">
+      {!support && <Card title="Contract consumption">
         {d.contracts.length === 0 && <p className="text-xs text-muted-foreground">No active contracts.</p>}
         {d.contracts.map((c) => <p key={c.id} className="text-xs"><span className="font-medium">{c.party_name}</span> · {c.reference}: {c.visits_used}{c.visits_included ? ` / ${c.visits_included}` : ""} visits, {Number(c.hours_used).toFixed(1)}{c.hours_included ? ` / ${c.hours_included}` : ""} h</p>)}
-      </Card>
+      </Card>}
       <Card title="Problems — repeat incidents (3+ in 90 days)" wide>
         {d.problems.length === 0 && <p className="text-xs text-muted-foreground">No repeats on the same asset or site.</p>}
         {d.problems.map((p, i) => <p key={i} className="text-xs"><span className="font-medium">{p.subject}</span> · {p.customer_name}: {p.incidents} tickets ({(p.tickets || []).slice(0, 5).join(", ")})</p>)}
@@ -511,19 +579,21 @@ function Rules({ data, onChanged }) {
   const [s, setS] = useState({ ...data.settings });
   const [busy, start] = useTransition();
   const can = data.me.isManager || data.me.isAdmin;
+  const support = data.desk === "support";
   return (
     <div className="max-w-2xl space-y-3 rounded-lg border border-border bg-card p-4">
       <div className="grid gap-3 sm:grid-cols-2">
-        <Label text="Ticket number prefix (QSL-TKT → QSL-TKT-2612-00087)"><input className={field} disabled={!can} value={s.ticketPrefix} onChange={(e) => setS({ ...s, ticketPrefix: e.target.value })} /></Label>
+        <Label text="Technical ticket prefix (QSL-TKT → QSL-TKT-2612-00087)"><input className={field} disabled={!can} value={s.ticketPrefix} onChange={(e) => setS({ ...s, ticketPrefix: e.target.value })} /></Label>
+        <Label text="Support ticket prefix (QSL-SUP → QSL-SUP-2612-00012)"><input className={field} disabled={!can} value={s.supportPrefix} onChange={(e) => setS({ ...s, supportPrefix: e.target.value })} /></Label>
         <Label text="Support mailbox shown to clients"><input className={field} disabled={!can} value={s.supportEmail} onChange={(e) => setS({ ...s, supportEmail: e.target.value })} placeholder="support@qalibrated.com" /></Label>
         <Label text="Remind a silent client after (business days)"><input className={field} disabled={!can} type="number" min={1} value={s.reminderDays} onChange={(e) => setS({ ...s, reminderDays: e.target.value })} /></Label>
         <Label text="Auto-close an unconfirmed ticket after (business days)"><input className={field} disabled={!can} type="number" min={1} value={s.autocloseDays} onChange={(e) => setS({ ...s, autocloseDays: e.target.value })} /></Label>
-        <Label text="Technicians may take tickets up to">
+        <Label text={support ? "Agents may take tickets up to" : "Technicians may take tickets up to"}>
           <select className={field} disabled={!can} value={s.selfAssignMax} onChange={(e) => setS({ ...s, selfAssignMax: e.target.value })}>
             {PRIORITIES.slice().reverse().map((p) => <option key={p.value} value={p.value}>{p.label}{p.value === "medium" ? " (P3–P4 only)" : ""}</option>)}
           </select>
         </Label>
-        <Label text="Quotes above this need the manager's approval (KES)"><input className={field} disabled={!can} inputMode="decimal" value={s.quoteThreshold} onChange={(e) => setS({ ...s, quoteThreshold: e.target.value })} /></Label>
+        {!support && <Label text="Quotes above this need the manager's approval (KES)"><input className={field} disabled={!can} inputMode="decimal" value={s.quoteThreshold} onChange={(e) => setS({ ...s, quoteThreshold: e.target.value })} /></Label>}
       </div>
       <p className="text-xs text-muted-foreground">SLA targets per priority are set in Help Desk → SLA policies. Starting targets: P1 respond 1h / resolve 24h, P2 4h / 2 days, P3 1 day / 5 days, P4 2 days / as scheduled. Every step notifies the next person by bell, email and push where turned on.</p>
       {can && <button className={primary} disabled={busy} onClick={() => start(async () => { const r = await saveServiceDeskSettings(s); r.success ? toast.success(r.message) : toast.error(r.error); if (r.success) onChanged(); })}><Settings2 className="h-4 w-4" /> Save rules</button>}
@@ -536,7 +606,9 @@ export default function ServiceDeskBoard({ data }) {
   const router = useRouter();
   const params = useSearchParams();
   const me = data.me;
+  const support = data.desk === "support";
   const [tab, setTab] = useState(me.isManager ? "awaiting" : me.isTechnician ? "mine" : "all");
+  const [stage, setStage] = useState(null);
   const [openId, setOpenId] = useState(params.get("ticket"));
   const [creating, setCreating] = useState(false);
   const [q, setQ] = useState("");
@@ -552,54 +624,61 @@ export default function ServiceDeskBoard({ data }) {
     { id: "all", label: "All open", icon: ScrollText, filter: (t) => OPEN_STATUSES.includes(t.status) },
     { id: "closed", label: "Closed", icon: CheckCircle2, filter: (t) => CLOSED.includes(t.status) },
     ...(me.isManager || me.isAdmin ? [{ id: "dashboard", label: "Dashboard", icon: LayoutDashboard }] : []),
-    { id: "contracts", label: "Contracts", icon: FileText },
+    ...(support ? [] : [{ id: "contracts", label: "Contracts", icon: FileText }]),
     { id: "rules", label: "Rules", icon: Settings2 },
   ];
   const current = tabs.find((t) => t.id === tab) ?? tabs[0];
   const counts = useMemo(() => Object.fromEntries(tabs.filter((t) => t.filter).map((t) => [t.id, data.tickets.filter(t.filter).length])), [data.tickets]); // eslint-disable-line react-hooks/exhaustive-deps
   const rows = useMemo(() => {
-    if (!current.filter) return [];
+    if (!current.filter && !stage) return [];
     const needle = q.trim().toLowerCase();
-    return data.tickets.filter(current.filter).filter((t) => !needle || [t.ticket_number, t.title, t.customer_name, t.site, t.asset_ref, t.assignee_name].some((v) => String(v ?? "").toLowerCase().includes(needle)));
-  }, [data.tickets, current, q]);
+    const st = stage ? STAGES(support).find((x) => x.id === stage) : null;
+    return data.tickets.filter(st ? (t) => st.match.includes(t.status) : current.filter).filter((t) => !needle || [t.ticket_number, t.title, t.customer_name, t.site, t.asset_ref, t.assignee_name].some((v) => String(v ?? "").toLowerCase().includes(needle)));
+  }, [data.tickets, current, q, stage, support]);
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Technical</p>
-          <h1 className="text-xl font-bold sm:text-2xl">Service desk</h1>
-          <p className="text-sm text-muted-foreground">One ticket from request to invoice: logged, assigned, worked, reviewed, confirmed by the client, then billed or closed against a contract.</p>
+          <p className="text-xs uppercase tracking-wide text-muted-foreground">{support ? "ICT & Support" : "Technical"}</p>
+          <h1 className="text-xl font-bold sm:text-2xl">{support ? "Support desk" : "Service desk"}</h1>
+          <p className="text-sm text-muted-foreground">
+            {support
+              ? "Every support request, step by step: logged, triaged, assigned, worked, reviewed by the desk manager, then confirmed by the requester."
+              : "One ticket from request to invoice: logged, assigned, worked, reviewed, confirmed by the client, then billed or closed against a contract."}
+          </p>
         </div>
         <button className={primary} onClick={() => setCreating(true)}><Plus className="h-4 w-4" /> New ticket</button>
       </div>
 
+      <StepBar tickets={data.tickets} support={support} active={stage} onPick={(id) => { setStage(id); if (id && !tabs.find((t) => t.id === tab)?.filter) setTab("all"); }} />
+
       <div className="flex gap-1 overflow-x-auto border-b border-border">
         {tabs.map((t) => (
-          <button key={t.id} type="button" onClick={() => setTab(t.id)} className={`flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm ${tab === t.id ? "border-primary font-semibold text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
+          <button key={t.id} type="button" onClick={() => { setTab(t.id); setStage(null); }} className={`flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm ${tab === t.id ? "border-primary font-semibold text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
             <t.icon className="h-4 w-4" /> {t.label}{counts[t.id] !== undefined ? <span className="rounded-full bg-muted px-1.5 text-[11px]">{counts[t.id]}</span> : null}
           </button>
         ))}
       </div>
 
-      {tab === "dashboard" ? <Dashboard onOpen={setOpenId} /> : tab === "contracts" ? <Contracts data={data} onChanged={refresh} /> : tab === "rules" ? <Rules data={data} onChanged={refresh} /> : (
+      {tab === "dashboard" ? <Dashboard onOpen={setOpenId} desk={data.desk} /> : tab === "contracts" ? <Contracts data={data} onChanged={refresh} /> : tab === "rules" ? <Rules data={data} onChanged={refresh} /> : (
         <>
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <input type="search" aria-label="Search tickets" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by number, client, site, asset or technician…" className={`${field} pl-9`} />
+            <input type="search" aria-label="Search tickets" value={q} onChange={(e) => setQ(e.target.value)} placeholder={support ? "Search by number, area, location, device or agent…" : "Search by number, client, site, asset or technician…"} className={`${field} pl-9`} />
           </div>
           <div className="overflow-x-auto rounded-lg border border-border bg-card">
             <table className="w-full min-w-[760px] text-sm">
               <thead className="bg-muted/40 text-left text-xs text-muted-foreground">
-                <tr><th className="px-3 py-2">Ticket</th><th className="px-3 py-2">Request</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Technician</th><th className="px-3 py-2">SLA</th></tr>
+                <tr><th className="px-3 py-2">Ticket</th><th className="px-3 py-2">Request</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">{support ? "Agent" : "Technician"}</th><th className="px-3 py-2">SLA</th></tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {rows.length === 0 && <tr><td colSpan={5} className="px-3 py-10 text-center text-muted-foreground">Nothing here.</td></tr>}
                 {rows.map((t) => (
                   <tr key={t.id} className="cursor-pointer hover:bg-muted/40" onClick={() => setOpenId(t.id)}>
                     <td className="whitespace-nowrap px-3 py-2"><div className="flex items-center gap-2"><PBadge p={t.priority} /><span className="font-mono text-xs">{t.ticket_number}</span></div><p className="mt-0.5 text-[11px] text-muted-foreground">{when(t.created_at)}</p></td>
-                    <td className="px-3 py-2"><p className="font-medium">{t.title}</p><p className="text-xs text-muted-foreground">{[t.customer_name, t.site, t.asset_ref].filter(Boolean).join(" · ")}{t.coverage !== "none" ? ` · ${t.coverage}` : ""}</p></td>
-                    <td className="px-3 py-2"><Pill status={t.status} />{t.open_links > 0 && <p className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400">{t.open_links} open sub-task{t.open_links === 1 ? "" : "s"}</p>}</td>
+                    <td className="px-3 py-2"><p className="font-medium">{t.title}</p><p className="text-xs text-muted-foreground">{[support ? t.department : t.customer_name, t.site, t.asset_ref].filter(Boolean).join(" · ")}{!support && t.coverage !== "none" ? ` · ${t.coverage}` : ""}</p></td>
+                    <td className="px-3 py-2"><Pill status={t.status} support={support} />{t.open_links > 0 && <p className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400">{t.open_links} open sub-task{t.open_links === 1 ? "" : "s"}</p>}</td>
                     <td className="px-3 py-2 text-xs">{t.assignee_name || <span className="text-muted-foreground">Queue</span>}{t.self_assigned ? <span className="text-muted-foreground"> · self</span> : ""}</td>
                     <td className="px-3 py-2"><Sla t={t} /></td>
                   </tr>

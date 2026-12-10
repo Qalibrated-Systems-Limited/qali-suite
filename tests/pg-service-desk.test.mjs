@@ -196,4 +196,63 @@ suite("service desk: ticket to invoice", () => {
     expect((await pub.runServiceDeskJob(co, at(1.01))).alerts).toBe(1);
     expect((await ticket(r.ticketId)).sla_alerted).toBe(150); // a P1 breach goes straight to the MD level
   });
+
+  it("runs a Support ticket the same way, with the requester confirming in the app", async () => {
+    // The requester raises it; Dan at the desk (Store Manager is a help desk role) works it.
+    as("acct");
+    const r = await desk.logServiceTicket({ title: "Laptop will not join the Wi-Fi", desk: "support", department: "IT", priority: "medium" });
+    expect(r.success, r.error).toBe(true);
+    expect(r.ticketNumber).toMatch(/^QSL-SUP-\d{4}-00001$/);
+    expect((await ticket(r.ticketId)).department).toBe("IT");
+
+    as("tm"); // a Manager leads the Support desk as well
+    expect((await desk.triageServiceTicket(r.ticketId, { assigneeId: p.store.id })).success).toBe(true);
+    as("store");
+    expect((await desk.startServiceWork(r.ticketId)).success).toBe(true);
+    expect((await desk.linkQuote(r.ticketId, "QT-1")).error).toMatch(/Support tickets are not quoted/);
+    expect((await desk.resolveServiceTicket(r.ticketId, { resolutionNotes: "Reset the network profile" })).success).toBe(true);
+    as("tm");
+    const ok1 = await desk.reviewServiceTicket(r.ticketId, { decision: "approve" });
+    expect(ok1.success, ok1.error).toBe(true);
+    expect(await ticket(r.ticketId)).toMatchObject({ status: "pending_client", billing_class: null });
+
+    // Someone else cannot confirm it; the requester can — and reopens it.
+    as("store");
+    expect((await desk.confirmAsRequester(r.ticketId, { approve: true })).error).toMatch(/Only the person who raised/);
+    as("acct");
+    expect((await desk.confirmAsRequester(r.ticketId, { approve: false, comment: "Drops again after lunch" })).success).toBe(true);
+    expect(await ticket(r.ticketId)).toMatchObject({ status: "reopened", reopen_count: 1, assigned_to_user_id: p.store.id });
+
+    as("store");
+    await desk.startServiceWork(r.ticketId);
+    await desk.resolveServiceTicket(r.ticketId, { resolutionNotes: "Replaced the Wi-Fi card" });
+    as("tm");
+    await desk.reviewServiceTicket(r.ticketId, { decision: "approve" });
+    as("acct");
+    expect((await desk.confirmAsRequester(r.ticketId, { approve: true, rating: 5 })).success).toBe(true);
+    expect(await ticket(r.ticketId)).toMatchObject({ status: "closed_non_billable", satisfaction_rating: 5 });
+
+    // The desks keep their own lists.
+    as("tm");
+    const sup = await desk.getServiceDesk("support");
+    const tech = await desk.getServiceDesk("technical");
+    expect(sup.tickets.map((t) => t.id)).toContain(r.ticketId);
+    expect(tech.tickets.map((t) => t.id)).not.toContain(r.ticketId);
+  });
+
+  it("numbers help desk tickets by desk, and routes status changes to the desk", async () => {
+    const hd = await import("@/app/db/actions/helpdesk-actions");
+    as("acct");
+    const f = new FormData();
+    f.set("title", "Printer jammed");
+    f.set("priority", "low");
+    f.set("source", "phone"); // every channel the form offers is accepted
+    f.set("ticketType", "enquiry");
+    const made = await hd.createTicket(null, f);
+    expect(made.success, made.error).toBe(true);
+    const [row] = await admin`SELECT id, ticket_number FROM helpdesk_tickets WHERE title = 'Printer jammed'`;
+    expect(row.ticket_number).toMatch(/^QSL-SUP-\d{4}-\d{5}$/);
+    as("tm");
+    expect((await hd.setTicketStatus(row.id, "closed")).error).toMatch(/Support desk/);
+  });
 });
