@@ -21,9 +21,6 @@ import {
 } from "@/components/erp-ui";
 import {
   createTicket,
-  setTicketStatus,
-  assignTicket,
-  escalateTicket,
   addTicketComment,
   deleteTicket,
   getTicketDetail,
@@ -39,6 +36,7 @@ import {
   linkSolutionArticleAction,
   setCategoryDefaultAssigneeAction,
 } from "@/app/db/actions/helpdesk-actions";
+import { confirmAsRequester } from "@/app/db/actions/service-desk-actions";
 
 // ── vocab ─────────────────────────────────────────────────────────────────────
 const PRIORITY = {
@@ -80,11 +78,6 @@ export const TICKET_TYPES = {
 };
 const OPEN_STATES = ["new", "triaged", "assigned", "in_progress", "pending", "escalated", "reopened", "on_hold_department", "on_hold_quote", "on_hold_client", "pending_review", "pending_client"];
 const STATUS_FLOW = ["new", "assigned", "in_progress", "pending", "escalated", "resolved", "closed", "reopened"];
-const ESC_LEVELS = [
-  { value: "Supervisor", label: "Supervisor" },
-  { value: "DepartmentHead", label: "Department Head" },
-  { value: "MD", label: "Managing Director" },
-];
 
 function pill(map, key) {
   const c = map[key] || { label: key, variant: "default" };
@@ -457,7 +450,7 @@ function SourceField() {
     <div style={{ marginBottom: 14 }}>
       <label style={{ display: "block", fontSize: 12, fontWeight: 600, color: "var(--foreground)", marginBottom: 5 }}>Source</label>
       <select name="source" defaultValue="manual" style={{ width: "100%", padding: "9px 12px", border: "1.5px solid var(--border)", borderRadius: 7, fontSize: 13, color: "var(--foreground)", background: "var(--background)", boxSizing: "border-box" }}>
-        {SOURCES.map((sv) => <option key={sv} value={sv}>{sv[0].toUpperCase() + sv.slice(1)}</option>)}
+        {SOURCES.map((sv) => <option key={sv} value={sv}>{sv === "crm" ? "CRM" : sv === "whatsapp" ? "WhatsApp" : (sv[0].toUpperCase() + sv.slice(1)).replace(/_/g, "-")}</option>)}
       </select>
     </div>
   );
@@ -472,10 +465,6 @@ function TicketDetail({ id, users, canManage, currentUserId, canned = [], articl
   const [loading, setLoading] = useState(true);
   const [reply, setReply] = useState("");
   const [internal, setInternal] = useState(false);
-  const [escLevel, setEscLevel] = useState("Supervisor");
-  const [escReason, setEscReason] = useState("");
-  const [resolveNotes, setResolveNotes] = useState("");
-  const [rootCause, setRootCause] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function load() {
@@ -498,6 +487,9 @@ function TicketDetail({ id, users, canManage, currentUserId, canned = [], articl
   const isAssignee = Boolean(t && currentUserId && t.assignedToUserId === currentUserId);
   const isRequester = Boolean(data?.viewer?.requester);
   const sla = t ? slaState(t) : null;
+  const technicalDesk = t && (t.department === "Technical" || ["calibration", "inspection"].includes(t.ticketType));
+  const deskName = technicalDesk ? "Technical service desk" : "Support desk";
+  const deskHref = technicalDesk ? "/dashboard/technical/tickets" : "/dashboard/support";
 
   return (
     <Modal title={t ? `${t.ticketNumber} · ${t.title}` : "Ticket"} onClose={onClose} width={860}>
@@ -620,62 +612,42 @@ function TicketDetail({ id, users, canManage, currentUserId, canned = [], articl
               </>
             )}
 
-            {!canManage && isAssignee && (
-              <>
-                <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "14px 0" }} />
-                <label style={{ display: "block", fontSize: 12, fontWeight: 600, color: "var(--foreground)", marginBottom: 5 }}>Status — this ticket is yours</label>
-                <select value={t.status} disabled={busy} onChange={(e) => run(setTicketStatus, id, e.target.value)} style={selStyle}>
-                  {[...new Set([t.status, "assigned", "in_progress", "pending"])].map((s) => <option key={s} value={s}>{STATUS[s]?.label || s}</option>)}
-                </select>
-                {OPEN_STATES.includes(t.status) && (
-                  <div style={{ marginTop: 14, background: T.greenL, borderRadius: 8, padding: 10 }}>
-                    <label style={{ display: "block", fontSize: 11.5, fontWeight: 700, color: T.green, marginBottom: 5 }}>Resolve</label>
-                    <textarea value={resolveNotes} onChange={(e) => setResolveNotes(e.target.value)} rows={2} placeholder="Resolution notes (what was done)" style={{ ...selStyle, resize: "vertical" }} />
-                    <textarea value={rootCause} onChange={(e) => setRootCause(e.target.value)} rows={1} placeholder="Root cause" style={{ ...selStyle, marginTop: 6, resize: "vertical" }} />
-                    <button disabled={busy} onClick={() => run(setTicketStatus, id, "resolved", { resolutionNotes: resolveNotes, rootCause })} style={{ marginTop: 6, width: "100%", background: T.greenSolid, color: "#fff", border: "none", padding: "7px", borderRadius: 7, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>Mark resolved</button>
-                  </div>
-                )}
-              </>
+            {(canManage || isAssignee) && (
+              <div style={{ marginTop: 14, background: "var(--muted)", borderRadius: 8, padding: 10 }}>
+                <p style={{ fontSize: 12, margin: "0 0 6px" }}>
+                  This ticket runs the {deskName} workflow: assigned, worked, reviewed by the desk manager and confirmed by the requester.
+                </p>
+                <a href={`${deskHref}?ticket=${t.id}`} style={{ display: "block", textAlign: "center", background: T.navy, color: "#fff", padding: "7px", borderRadius: 7, fontSize: 12.5, fontWeight: 600, textDecoration: "none" }}>
+                  Work it in the {deskName} →
+                </a>
+              </div>
+            )}
+
+            {/* The requester confirms a resolved ticket, or reopens it. */}
+            {isRequester && t.status === "pending_client" && (
+              <div style={{ marginTop: 14, background: T.greenL, borderRadius: 8, padding: 10 }}>
+                <label style={{ display: "block", fontSize: 11.5, fontWeight: 700, color: T.green, marginBottom: 5 }}>Is it fixed?</label>
+                {t.resolutionNotes && <p style={{ fontSize: 12, margin: "0 0 6px" }}>{t.resolutionNotes}</p>}
+                <div style={{ fontSize: 20, letterSpacing: 2 }}>
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button key={n} type="button" aria-label={`${n} star${n > 1 ? "s" : ""}`} onClick={() => setStars(n)} style={{ background: "none", border: "none", cursor: "pointer", color: n <= stars ? "#d97706" : "#cbd5e1", fontSize: 20, padding: 0 }}>★</button>
+                  ))}
+                </div>
+                <input value={rateNote} onChange={(e) => setRateNote(e.target.value)} placeholder="Comments — required if it is not fixed" style={{ ...selStyle, marginTop: 6 }} />
+                <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                  <button disabled={busy} onClick={() => run(confirmAsRequester, id, { approve: true, comment: rateNote, rating: stars || null })} style={{ flex: 1, background: T.greenSolid, color: "#fff", border: "none", padding: "7px", borderRadius: 7, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>Yes, it is fixed</button>
+                  <button disabled={busy || rateNote.trim().length < 3} onClick={() => run(confirmAsRequester, id, { approve: false, comment: rateNote })} style={{ flex: 1, background: "transparent", color: T.red, border: `1px solid ${T.red}`, padding: "7px", borderRadius: 7, fontSize: 12.5, fontWeight: 600, cursor: "pointer", opacity: rateNote.trim().length < 3 ? 0.6 : 1 }}>Not fixed — reopen</button>
+                </div>
+              </div>
             )}
 
             {canManage && (
               <>
                 <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "14px 0" }} />
-                <label style={{ display: "block", fontSize: 12, fontWeight: 600, color: "var(--foreground)", marginBottom: 5 }}>Status</label>
-                <select value={t.status} disabled={busy} onChange={(e) => run(setTicketStatus, id, e.target.value)} style={selStyle}>
-                  {STATUS_FLOW.map((s) => <option key={s} value={s}>{STATUS[s].label}</option>)}
-                </select>
-
-                <label style={{ display: "block", fontSize: 12, fontWeight: 600, color: "var(--foreground)", margin: "12px 0 5px" }}>Type</label>
+                <label style={{ display: "block", fontSize: 12, fontWeight: 600, color: "var(--foreground)", marginBottom: 5 }}>Type</label>
                 <select value={t.ticketType || "incident"} disabled={busy} onChange={(e) => run(setTicketTypeAction, id, e.target.value)} style={selStyle}>
                   {Object.entries(TICKET_TYPES).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                 </select>
-
-                <label style={{ display: "block", fontSize: 12, fontWeight: 600, color: "var(--foreground)", margin: "12px 0 5px" }}>Assign to</label>
-                <select value={t.assignedToUserId || ""} disabled={busy} onChange={(e) => run(assignTicket, id, e.target.value || null, users.find((u) => u.id === e.target.value)?.name || "")} style={selStyle}>
-                  <option value="">Unassigned</option>
-                  {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-                </select>
-
-                {(t.status === "in_progress" || t.status === "pending" || t.status === "escalated" || t.status === "assigned") && (
-                  <div style={{ marginTop: 14, background: T.greenL, borderRadius: 8, padding: 10 }}>
-                    <label style={{ display: "block", fontSize: 11.5, fontWeight: 700, color: T.green, marginBottom: 5 }}>Resolve</label>
-                    <textarea value={resolveNotes} onChange={(e) => setResolveNotes(e.target.value)} rows={2} placeholder="Resolution notes (what was done)" style={{ ...selStyle, resize: "vertical" }} />
-                    <textarea value={rootCause} onChange={(e) => setRootCause(e.target.value)} rows={1} placeholder="Root cause" style={{ ...selStyle, marginTop: 6, resize: "vertical" }} />
-                    <button disabled={busy} onClick={() => run(setTicketStatus, id, "resolved", { resolutionNotes: resolveNotes, rootCause })} style={{ marginTop: 6, width: "100%", background: T.greenSolid, color: "#fff", border: "none", padding: "7px", borderRadius: 7, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>Mark resolved</button>
-                  </div>
-                )}
-
-                {!t.isEscalated && OPEN_STATES.includes(t.status) && (
-                  <div style={{ marginTop: 14, background: T.purpleL, borderRadius: 8, padding: 10 }}>
-                    <label style={{ display: "block", fontSize: 11.5, fontWeight: 700, color: T.purple, marginBottom: 5 }}>Escalate</label>
-                    <select value={escLevel} onChange={(e) => setEscLevel(e.target.value)} style={selStyle}>
-                      {ESC_LEVELS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
-                    </select>
-                    <input value={escReason} onChange={(e) => setEscReason(e.target.value)} placeholder="Reason" style={{ ...selStyle, marginTop: 6 }} />
-                    <button disabled={busy} onClick={() => run(escalateTicket, id, escLevel, escReason)} style={{ marginTop: 6, width: "100%", background: T.purpleSolid, color: "#fff", border: "none", padding: "7px", borderRadius: 7, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>Escalate</button>
-                  </div>
-                )}
 
                 {!t.mergedIntoId && t.status !== "closed" && (
                   <div style={{ marginTop: 14, background: "var(--muted)", borderRadius: 8, padding: 10 }}>

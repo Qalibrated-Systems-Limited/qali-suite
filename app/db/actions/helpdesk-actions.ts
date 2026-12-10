@@ -90,7 +90,9 @@ const ticketSchema = z.object({
   description: z.string().trim().max(4000).optional(),
   categoryId: z.string().trim().optional(),
   priority: z.enum(["low", "medium", "high", "critical"]).optional(),
-  source: z.enum(["manual", "system", "crm", "safety", "scheduled"]).optional(),
+  // Every channel the form offers — the help desk's and the service desk's
+  // (migration service_desk_runs_every_ticket_from_request_to_invoice).
+  source: z.enum(["manual", "system", "crm", "safety", "scheduled", "email", "phone", "walk_in", "whatsapp", "portal", "technician"]).optional(),
   department: z.string().trim().max(120).optional(),
   customerName: z.string().trim().max(200).optional(),
   requesterName: z.string().trim().max(160).optional(),
@@ -98,7 +100,7 @@ const ticketSchema = z.object({
   assignedToUserId: z.string().trim().optional(),
   assigneeName: z.string().trim().max(160).optional(),
   dueDate: z.string().optional(),
-  ticketType: z.enum(["incident", "service_request", "question", "problem", "complaint"]).optional(),
+  ticketType: z.enum(["incident", "service_request", "question", "problem", "complaint", "calibration", "inspection", "enquiry"]).optional(),
 });
 
 export async function createTicket(prevState: unknown, formData: FormData) {
@@ -193,9 +195,13 @@ export async function setTicketStatus(
       // technical manager and closed only by the client — so its status is
       // not set from the general help desk menu.
       const current = await repo.getTicketById(tx, id);
-      const SERVICE_STAGES = ["triaged", "on_hold_department", "on_hold_quote", "on_hold_client", "pending_review", "pending_client", "invoiced", "closed_non_billable", "cancelled"];
-      if (current && (current.department === "Technical" || SERVICE_STAGES.includes(current.status))) {
-        throw new Error("Work this ticket from Technical → Service desk: it is reviewed by the technical manager and closed by the client.");
+      if (current) {
+        const technical = current.department === "Technical" || ["calibration", "inspection"].includes(current.ticketType);
+        throw new Error(
+          technical
+            ? "Work this ticket from Technical → Service desk: it is reviewed by the technical manager and closed by the client."
+            : "Work this ticket from the Support desk: it is reviewed by the desk manager and closed by the requester.",
+        );
       }
       const updated = await repo.setTicketStatus(tx, id, status, actorFrom(user), extra);
       // The person who raised it hears that it is resolved — and can reply
@@ -444,7 +450,7 @@ async function run<T>(fn: Parameters<typeof withAuthorizedTenant<T>>[1], message
   }
 }
 
-const TYPES = ["incident", "service_request", "question", "problem", "complaint"];
+const TYPES = ["incident", "service_request", "question", "problem", "complaint", "calibration", "inspection", "enquiry"];
 
 export async function setTicketTypeAction(id: string, ticketType: string) {
   if (!TYPES.includes(ticketType)) return { error: "Unknown ticket type." };
