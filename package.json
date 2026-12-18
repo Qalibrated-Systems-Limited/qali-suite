@@ -19,6 +19,7 @@
     "db:migrate:all": "npm run db:migrate && npm run db:migrate:test",
     "db:new": "node scripts/new-migration.mjs",
     "db:journal:fix": "node scripts/new-migration.mjs --fix-journal",
+    "mobile:dev-phone": "node --env-file=.env scripts/mobile-dev-phone.mjs",
     "mobile:openapi": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/generate-mobile-openapi.mjs"
   },
   "dependencies": {
