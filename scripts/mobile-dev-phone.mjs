@@ -48,6 +48,43 @@ const newCode = () => {
 const sha256 = (s) => createHash("sha256").update(s, "utf8").digest("hex");
 
 const sql = postgres(url, { max: 1, onnotice: () => {} });
+
+/**
+ * The person, if they can sign in to this company: an active user with an
+ * active row in user_company_access, as the server requires. Otherwise says
+ * exactly what is missing.
+ */
+async function activeMember(company, email) {
+  const [user] = await sql`SELECT id, name, status FROM users WHERE lower(email) = ${email}`;
+  if (!user) {
+    const members = await sql`
+      SELECT u.email FROM users u
+        JOIN user_company_access a ON a.user_id = u.id AND a.company_id = ${company.id} AND a.status = 'active'
+       WHERE u.status = 'active' ORDER BY u.email LIMIT 20
+    `;
+    throw new Error(
+      `No user has the email ${email}.` +
+        (members.length
+          ? `\n  People with access to ${company.name}:\n` + members.map((m) => `    ${m.email}`).join("\n")
+          : `\n  Nobody has active access to ${company.name} yet.`),
+    );
+  }
+  if (user.status !== "active") throw new Error(`${user.name} exists but their account is ${user.status}.`);
+  const access = await sql`
+    SELECT c.name, a.status, a.role FROM user_company_access a JOIN companies c ON c.id = a.company_id
+     WHERE a.user_id = ${user.id} ORDER BY c.name
+  `;
+  const here = access.find((a) => a.name === company.name);
+  if (here?.status === "active") return user;
+  throw new Error(
+    `${user.name} has no active access to ${company.name}` +
+      (here ? ` (their access there is ${here.status}).` : ".") +
+      (access.length
+        ? `\n  Their access:\n` + access.map((a) => `    ${a.name}: ${a.status}${a.role ? ` (${a.role})` : ""}`).join("\n")
+        : "\n  They have no company access at all.") +
+      "\n  Give them access to this company in QaliSuite, or use an email listed above, then run this again.",
+  );
+}
 try {
   const companyName = flag("company");
   if (!companyName) {
@@ -61,25 +98,13 @@ try {
   if (!company) throw new Error(`No company named "${companyName}". Run without --company to list them.`);
 
   const label = flag("label") || "Test phone";
-  const code = newCode();
-  await sql`
-    INSERT INTO mobile_devices
-      (company_id, label, kind, status, enrolment_code_hash, enrolment_expires_at, created_by_name)
-    VALUES
-      (${company.id}, ${label}, 'shared', 'pending', ${sha256(code)},
-       now() + interval '24 hours', 'mobile-dev-phone script')
-  `;
 
+  // The PIN first: if the person cannot have one, register no phone either.
   const email = flag("pin-for")?.toLowerCase().trim();
   if (email) {
     const pin = flag("pin") || "4821";
     if (!/^\d{4,6}$/.test(pin)) throw new Error("A PIN is 4 to 6 digits.");
-    const [user] = await sql`
-      SELECT u.id, u.name FROM users u
-        JOIN user_company_access a ON a.user_id = u.id AND a.company_id = ${company.id} AND a.status = 'active'
-       WHERE lower(u.email) = ${email}
-    `;
-    if (!user) throw new Error(`${email} has no active access to ${company.name}.`);
+    const user = await activeMember(company, email);
     await sql`
       INSERT INTO mobile_pins (company_id, user_id, pin_hash, set_by_name)
       VALUES (${company.id}, ${user.id}, ${await bcrypt.hash(pin, 10)}, 'mobile-dev-phone script')
@@ -93,6 +118,15 @@ try {
     `;
     console.log(`✓ PIN ${pin} set for ${user.name}`);
   }
+
+  const code = newCode();
+  await sql`
+    INSERT INTO mobile_devices
+      (company_id, label, kind, status, enrolment_code_hash, enrolment_expires_at, created_by_name)
+    VALUES
+      (${company.id}, ${label}, 'shared', 'pending', ${sha256(code)},
+       now() + interval '24 hours', 'mobile-dev-phone script')
+  `;
 
   console.log(`✓ Phone "${label}" registered for ${company.name}`);
   console.log(`\n  Enrolment code:  ${code}\n`);
