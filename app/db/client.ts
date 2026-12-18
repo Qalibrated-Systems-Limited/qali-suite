@@ -169,6 +169,50 @@ export async function withApiKeyScope<T>(
   });
 }
 
+/** The setting each mobile credential's lookup policy reads (20261218T091450). */
+const MOBILE_CREDENTIAL_SETTINGS = {
+  enrolment: "app.mobile_enrolment_hash",
+  device: "app.mobile_device_hash",
+  refresh: "app.mobile_refresh_hash",
+} as const;
+
+export type MobileCredential = keyof typeof MOBILE_CREDENTIAL_SETTINGS;
+
+/**
+ * Runs `fn` scoped to one MOBILE CREDENTIAL, identified by its hash, with no
+ * company yet: the mobile app's counterpart of `withApiKeyScope`.
+ *
+ * Under this scope the matching table returns at most one row, the one whose
+ * secret the caller is holding, and only for SELECT. Every other table returns
+ * nothing.
+ *
+ * `enter` is how the transaction gets its company: once `fn` has found the row,
+ * it calls `enter(row.companyId, userId?)` and from then on the transaction is
+ * an ordinary tenant transaction, so every write runs under tenant_isolation.
+ * Doing that in the SAME transaction is what keeps a refresh atomic: the old
+ * token is marked used and its successor inserted, or neither.
+ *
+ * The company passed to `enter` must come from the row the credential found,
+ * never from the request. That is the whole reason this is safe.
+ */
+export async function withMobileCredentialScope<T>(
+  credential: MobileCredential,
+  hash: string,
+  fn: (tx: Tx, enter: (companyId: string, userId?: string | null) => Promise<void>) => Promise<T>,
+): Promise<T> {
+  if (!hash) throw new Error("withMobileCredentialScope called without a hash");
+  const setting = MOBILE_CREDENTIAL_SETTINGS[credential];
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT set_config(${setting}, ${hash}, true)`);
+    const enter = async (companyId: string, userId?: string | null) => {
+      if (!companyId) throw new Error("enter called without a companyId");
+      await tx.execute(sql`SELECT set_config('app.company_id', ${companyId}, true)`);
+      if (userId) await tx.execute(sql`SELECT set_config('app.user_id', ${userId}, true)`);
+    };
+    return fn(tx, enter);
+  });
+}
+
 /**
  * Runs `fn` as the webhook retry worker: across every tenant, but only over
  * outbound deliveries that are awaiting or mid-attempt.

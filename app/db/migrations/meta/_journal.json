@@ -1135,6 +1135,13 @@
       "when": 1796894166099,
       "tag": "20261210T091606_support_tickets_have_their_own_number_series",
       "breakpoints": true
+    },
+    {
+      "idx": 162,
+      "version": "7",
+      "when": 1797585290868,
+      "tag": "20261218T091450_phones_sign_in_on_registered_devices",
+      "breakpoints": true
     }
   ]
 }
