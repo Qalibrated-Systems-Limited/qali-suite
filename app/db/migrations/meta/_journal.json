@@ -1142,6 +1142,13 @@
       "when": 1797585290868,
       "tag": "20261218T091450_phones_sign_in_on_registered_devices",
       "breakpoints": true
+    },
+    {
+      "idx": 163,
+      "version": "7",
+      "when": 1798200900000,
+      "tag": "20261222T121500_phones_keep_the_fleet_records",
+      "breakpoints": true
     }
   ]
 }

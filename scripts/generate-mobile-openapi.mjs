@@ -35,6 +35,9 @@ const components = {
   TokenResponse: outSchema(c.TokenResponse),
   MeResponse: outSchema(c.MeResponse),
   SignOutResponse: outSchema(c.SignOutResponse),
+  FleetEventsRequest: schema(c.FleetEventsRequest),
+  FleetEventsResponse: outSchema(c.FleetEventsResponse),
+  FleetSyncResponse: outSchema(c.FleetSyncResponse),
   Meta: {
     type: "object",
     properties: { requestId: { type: "string" }, timestamp: { type: "string", format: "date-time" } },
@@ -188,6 +191,29 @@ const spec = {
         summary: "Who is signed in, for which company, on which phone",
         security: [{ bearer: [] }],
         responses: { 200: ok("MeResponse", "The current session."), ...errors(401) },
+      },
+    },
+    "/fleet/sync": {
+      get: {
+        tags: ["fleet"],
+        operationId: "syncFleet",
+        summary: "The company's fleet setup and the events after `after`, oldest first",
+        security: [{ bearer: [] }],
+        parameters: [
+          { name: "after", in: "query", schema: { type: "integer", minimum: 0, default: 0 }, description: "The `last` from the previous sync." },
+          { name: "setup", in: "query", schema: { type: "integer", minimum: 0, default: 0 }, description: "The setup version the phone has." },
+        ],
+        responses: { 200: ok("FleetSyncResponse", "Up to 500 events."), ...errors(401) },
+      },
+    },
+    "/fleet/events": {
+      post: {
+        tags: ["fleet"],
+        operationId: "sendFleetEvents",
+        summary: "Store what was done on the phone",
+        security: [{ bearer: [] }],
+        requestBody: body("FleetEventsRequest"),
+        responses: { 200: ok("FleetEventsResponse", "Each event accepted or refused."), ...errors(400, 401) },
       },
     },
   },

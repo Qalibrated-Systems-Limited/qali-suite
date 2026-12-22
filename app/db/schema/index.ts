@@ -74,3 +74,4 @@ export * from "./inventoryDocuments";
 export * from "./pushSubscriptions";
 export * from "./fiscalPeriodRates";
 export * from "./mobile";
+export * from "./mobileFleet";

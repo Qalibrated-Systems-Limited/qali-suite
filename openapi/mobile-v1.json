@@ -573,6 +573,158 @@
           }
         }
       }
+    },
+    "/fleet/sync": {
+      "get": {
+        "tags": [
+          "fleet"
+        ],
+        "operationId": "syncFleet",
+        "summary": "The company's fleet setup and the events after `after`, oldest first",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "The `last` from the previous sync."
+          },
+          {
+            "name": "setup",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            },
+            "description": "The setup version the phone has."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 500 events.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/FleetSyncResponse"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/fleet/events": {
+      "post": {
+        "tags": [
+          "fleet"
+        ],
+        "operationId": "sendFleetEvents",
+        "summary": "Store what was done on the phone",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetEventsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Each event accepted or refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/FleetEventsResponse"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1016,6 +1168,241 @@
         },
         "required": [
           "signedOut"
+        ],
+        "additionalProperties": false
+      },
+      "FleetEventsRequest": {
+        "type": "object",
+        "properties": {
+          "events": {
+            "minItems": 1,
+            "maxItems": 100,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "description": "Made by the phone, so a resend is harmless."
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "entry",
+                    "drive_start",
+                    "drive_stop",
+                    "renewal_approve",
+                    "renewal_reject",
+                    "cash_confirm",
+                    "cash_reject"
+                  ]
+                },
+                "occurredAt": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                  "description": "When it was done on the phone."
+                },
+                "payload": {
+                  "type": "object",
+                  "additionalProperties": {},
+                  "description": "entry: { type, vehicle, data } as the app's driverSave; drive_start, drive_stop: {}; renewal_approve, cash_confirm: { id }; renewal_reject, cash_reject: { id, reason }."
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "occurredAt",
+                "payload"
+              ],
+              "description": "One thing done on a phone."
+            }
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "description": "Events recorded on the phone since it last sent, oldest first."
+      },
+      "FleetEventsResponse": {
+        "type": "object",
+        "properties": {
+          "accepted": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "description": "Stored now or before. The phone can forget them."
+          },
+          "refused": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "reason"
+              ],
+              "additionalProperties": false
+            },
+            "description": "Not stored, with the reason to show. The phone drops them."
+          }
+        },
+        "required": [
+          "accepted",
+          "refused"
+        ],
+        "additionalProperties": false
+      },
+      "FleetSyncResponse": {
+        "type": "object",
+        "properties": {
+          "setup": {
+            "nullable": true,
+            "description": "Null when the company's fleet is not set up yet.",
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "integer",
+                "exclusiveMinimum": true,
+                "maximum": 9007199254740991
+              },
+              "data": {
+                "nullable": true,
+                "description": "The vehicles, drivers, documents and settings; null when the phone already has this version.",
+                "type": "object",
+                "additionalProperties": {}
+              }
+            },
+            "required": [
+              "version",
+              "data"
+            ],
+            "additionalProperties": false
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "description": "Made by the phone, so a resend is harmless."
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "entry",
+                    "drive_start",
+                    "drive_stop",
+                    "renewal_approve",
+                    "renewal_reject",
+                    "cash_confirm",
+                    "cash_reject"
+                  ]
+                },
+                "occurredAt": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                  "description": "When it was done on the phone."
+                },
+                "payload": {
+                  "type": "object",
+                  "additionalProperties": {},
+                  "description": "entry: { type, vehicle, data } as the app's driverSave; drive_start, drive_stop: {}; renewal_approve, cash_confirm: { id }; renewal_reject, cash_reject: { id, reason }."
+                },
+                "seq": {
+                  "type": "integer",
+                  "exclusiveMinimum": true,
+                  "maximum": 9007199254740991,
+                  "description": "The server's order. Replay in this order."
+                },
+                "userId": {
+                  "nullable": true,
+                  "type": "string"
+                },
+                "userName": {
+                  "type": "string",
+                  "description": "Who did it, from their session."
+                },
+                "userRole": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "occurredAt",
+                "payload",
+                "seq",
+                "userId",
+                "userName",
+                "userRole"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "last": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Send as `after` next time."
+          },
+          "more": {
+            "type": "boolean",
+            "description": "More events are waiting: ask again straight away."
+          },
+          "me": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string"
+              },
+              "approveRenewals": {
+                "type": "boolean"
+              },
+              "confirmCash": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "role",
+              "approveRenewals",
+              "confirmCash"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "setup",
+          "events",
+          "last",
+          "more",
+          "me"
         ],
         "additionalProperties": false
       },

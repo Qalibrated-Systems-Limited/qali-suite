@@ -95,6 +95,88 @@ export const MeResponse = z.object({
 
 export const SignOutResponse = z.object({ signedOut: z.literal(true) });
 
+// ── fleet records (migration 20261222T121500_phones_keep_the_fleet_records) ──
+
+export const FLEET_EVENT_KINDS = [
+  "entry",
+  "drive_start",
+  "drive_stop",
+  "renewal_approve",
+  "renewal_reject",
+  "cash_confirm",
+  "cash_reject",
+] as const;
+export type FleetEventKind = (typeof FLEET_EVENT_KINDS)[number];
+
+/** Entries a driver or operator makes, as in the prototype's driverSave. */
+export const FLEET_ENTRY_TYPES = [
+  "trip",
+  "fuel",
+  "expense",
+  "problem",
+  "check",
+  "cash",
+  "renewal",
+  "booking",
+  "project",
+] as const;
+
+export const FleetEvent = z
+  .object({
+    id: z.string().uuid().describe("Made by the phone, so a resend is harmless."),
+    kind: z.enum(FLEET_EVENT_KINDS),
+    occurredAt: z.string().datetime({ offset: true }).describe("When it was done on the phone."),
+    payload: z
+      .record(z.string(), z.unknown())
+      .describe(
+        "entry: { type, vehicle, data } as the app's driverSave; drive_start, drive_stop: {}; " +
+          "renewal_approve, cash_confirm: { id }; renewal_reject, cash_reject: { id, reason }.",
+      ),
+  })
+  .describe("One thing done on a phone.");
+export type FleetEventInput = z.infer<typeof FleetEvent>;
+
+export const FleetEventsRequest = z
+  .object({ events: z.array(FleetEvent).min(1).max(100) })
+  .describe("Events recorded on the phone since it last sent, oldest first.");
+
+export const FleetEventsResponse = z.object({
+  accepted: z.array(z.string().uuid()).describe("Stored now or before. The phone can forget them."),
+  refused: z
+    .array(z.object({ id: z.string().uuid(), reason: z.string() }))
+    .describe("Not stored, with the reason to show. The phone drops them."),
+});
+
+export const FleetSyncResponse = z.object({
+  setup: z
+    .object({
+      version: z.number().int().positive(),
+      data: z
+        .record(z.string(), z.unknown())
+        .nullable()
+        .describe("The vehicles, drivers, documents and settings; null when the phone already has this version."),
+    })
+    .nullable()
+    .describe("Null when the company's fleet is not set up yet."),
+  events: z.array(
+    FleetEvent.extend({
+      seq: z.number().int().positive().describe("The server's order. Replay in this order."),
+      userId: z.string().nullable(),
+      userName: z.string().describe("Who did it, from their session."),
+      userRole: z.string(),
+    }),
+  ),
+  last: z.number().int().nonnegative().describe("Send as `after` next time."),
+  more: z.boolean().describe("More events are waiting: ask again straight away."),
+  me: z.object({
+    id: z.string(),
+    name: z.string(),
+    role: z.string(),
+    approveRenewals: z.boolean(),
+    confirmCash: z.boolean(),
+  }),
+});
+
 /**
  * Error codes the mobile endpoints return. The app should branch on these, not
  * on messages, which are for people and may change.
