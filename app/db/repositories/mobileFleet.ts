@@ -95,13 +95,14 @@ export async function listFleetEvents(tx: Tx, afterSeq: number, limit: number): 
 }
 
 /**
- * Stores events from one phone. The person and device come from the session,
- * not the phone. An id already stored is skipped, so resending is harmless.
+ * Stores events from one phone, or from the QaliFleet pages in QaliSuite
+ * (deviceId null). The person and device come from the session, not the
+ * phone. An id already stored is skipped, so resending is harmless.
  * Returns the ids stored now or before.
  */
 export async function recordFleetEvents(
   tx: Tx,
-  ctx: { companyId: string; userId: string; userName: string; role: string; deviceId: string },
+  ctx: { companyId: string; userId: string | null; userName: string; role: string; deviceId: string | null },
   events: FleetEventInput[],
 ): Promise<string[]> {
   const kept: string[] = [];
@@ -116,4 +117,54 @@ export async function recordFleetEvents(
     kept.push(e.id);
   }
   return kept;
+}
+
+/**
+ * The newest events first, for the records page. `before` pages back by seq.
+ */
+export async function listRecentFleetEvents(
+  tx: Tx,
+  opts: { limit: number; before?: number | null; kind?: string | null; entryType?: string | null },
+): Promise<FleetEvent[]> {
+  const before = opts.before ?? null;
+  const kind = opts.kind ?? null;
+  const entryType = opts.entryType ?? null;
+  const rows = rowsOf(
+    await tx.execute(sql`
+      SELECT seq, id, kind, payload, occurred_at, user_id, user_name, user_role
+        FROM fleet_mobile_events
+       WHERE (${before}::bigint IS NULL OR seq < ${before}::bigint)
+         AND (${kind}::text IS NULL OR kind = ${kind}::text)
+         AND (${entryType}::text IS NULL OR payload->>'type' = ${entryType}::text)
+       ORDER BY seq DESC
+       LIMIT ${opts.limit}
+    `),
+  );
+  return rows.map((r) => ({
+    seq: Number(r.seq),
+    id: String(r.id),
+    kind: String(r.kind),
+    payload: r.payload as Record<string, unknown>,
+    occurredAt: iso(r.occurred_at),
+    userId: r.user_id == null ? null : String(r.user_id),
+    userName: String(r.user_name),
+    userRole: String(r.user_role),
+  }));
+}
+
+/** Counts for the QaliFleet overview. */
+export async function fleetEventCounts(tx: Tx, since: Date) {
+  const [row] = rowsOf(
+    await tx.execute(sql`
+      SELECT count(*)::int AS total,
+             count(*) FILTER (WHERE occurred_at >= ${since.toISOString()}::timestamptz)::int AS recent,
+             max(occurred_at) AS last_at
+        FROM fleet_mobile_events
+    `),
+  );
+  return {
+    total: Number(row?.total ?? 0),
+    recent: Number(row?.recent ?? 0),
+    lastAt: row?.last_at ? iso(row.last_at) : null,
+  };
 }

@@ -5,19 +5,20 @@ import { revalidatePath } from "next/cache";
 import { withAuthorizedTenant } from "../tenant";
 import { userMessage } from "../errors";
 import { noteAudit } from "../audit";
-import { FLEET_WRITE_ROLES } from "@/lib/utils/role-gates";
+import { QALIFLEET_MANAGE_ROLES } from "@/lib/mobile/fleet";
 import * as repo from "../repositories/mobileAuth";
 
 /**
  * Web management for the QaliFleet mobile app: register shared phones, revoke
- * phones, set and clear drivers' PINs. Same roles as the rest of fleet.
+ * phones, set and clear drivers' PINs. Used by the QaliFleet module
+ * (/dashboard/qalifleet/phones); the same people who keep the fleet setup.
  *
  * The phone side is app/api/mobile/v1; the rules are in
  * app/db/repositories/mobileAuth.ts.
  */
 
-const WRITE = FLEET_WRITE_ROLES as unknown as string[];
-const PAGE = "/dashboard/fleet";
+const WRITE = QALIFLEET_MANAGE_ROLES as unknown as string[];
+const PAGE = "/dashboard/qalifleet/phones";
 
 function actorFrom(user: { id?: string | null; name?: string | null }) {
   return { id: user?.id ?? null, name: user?.name || "Unknown User" };

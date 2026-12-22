@@ -38,7 +38,28 @@ export const FLEET_CASH_ROLES = [
   "Fleet Manager",
 ] as const;
 
+/**
+ * Who runs QaliFleet in QaliSuite: registers phones, sets PINs and keeps the
+ * fleet setup. The fleet module's own roles plus the fleet and operations
+ * managers.
+ */
+export const QALIFLEET_MANAGE_ROLES = [
+  "Admin",
+  "Manager",
+  "Store Manager",
+  "Procurement Officer",
+  "Operations Manager",
+  "Fleet Manager",
+] as const;
+
+/** Who opens the QaliFleet module at all: managers, approvers and cash confirmers. */
+export const QALIFLEET_VIEW_ROLES = [
+  ...new Set([...QALIFLEET_MANAGE_ROLES, ...FLEET_APPROVER_ROLES, ...FLEET_CASH_ROLES]),
+] as readonly string[];
+
 const allowed = (role: string, list: readonly string[]) => roleAllowed(role, [...list]);
+export const canManageQaliFleet = (role: string) => allowed(role, QALIFLEET_MANAGE_ROLES);
+export const canSeeQaliFleet = (role: string) => allowed(role, QALIFLEET_VIEW_ROLES);
 export const canApproveRenewals = (role: string) => allowed(role, FLEET_APPROVER_ROLES);
 export const canConfirmCash = (role: string) => allowed(role, FLEET_CASH_ROLES);
 

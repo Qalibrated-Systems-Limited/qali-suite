@@ -81,3 +81,19 @@ Add fields, or start `/api/mobile/v2`.
 | Tests | `tests/mobile-tokens.test.mjs`, `tests/pg-mobile-auth.test.mjs` |
 
 Optional setting: `MOBILE_JWT_SECRET` (see `.env.example`).
+
+## The QaliFleet module (web)
+
+QaliSuite → **QaliFleet** in the sidebar (`/dashboard/qalifleet`) is the office side of the phones:
+
+| Page | Who | What |
+|---|---|---|
+| Overview | managers, approvers, cash confirmers | what is waiting, documents expired or due, recent activity |
+| Approvals | the same; deciding needs the role | approve or reject document renewals, confirm or reject declared cash |
+| Records | the same | every entry and decision from the phones, newest first, by type |
+| Phones & PINs | fleet managers | register company phones (code shown once), new codes, remove phones, driver PINs |
+| Fleet setup | fleet managers | who drives each truck or machine, documents and their dates, settings, load or download the whole setup |
+
+Roles are in `lib/mobile/fleet.ts`. A decision made on the web is stored as an event, like one made on a phone,
+so every phone applies it at its next sync. A change to the setup bumps its version, so phones reload it.
+`npm run mobile:fleet-setup` and `npm run mobile:dev-phone` still work, for scripts and first setup.

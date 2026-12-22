@@ -61,6 +61,7 @@ import {
   Plus,
   History,
   DatabaseBackup,
+  Smartphone,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -100,6 +101,7 @@ import { reportModulesFor } from "@/lib/reports/catalog";
 // AND finance, which is a capability and not a menu group.
 import { can } from "@/lib/capabilities";
 import { HELPDESK_WRITE_ROLES } from "@/lib/utils/role-gates";
+import { canManageQaliFleet, canSeeQaliFleet } from "@/lib/mobile/fleet";
 
 // ============================================
 // DEPARTMENTS
@@ -903,6 +905,37 @@ export const getNavigationGroups = (user) => {
     defaultOpen: false,
     items: [
       { icon: Truck, label: "Fleet", id: "fleet", href: "/dashboard/fleet" },
+    ],
+  },
+  {
+    // QaliFleet: the office side of the QaliFleet phone app — what drivers
+    // record, the approvals waiting on the office, the phones and the fleet
+    // setup the phones start from. Its own module, apart from Operations →
+    // Fleet. Roles: lib/mobile/fleet.ts.
+    type: "group",
+    label: "QaliFleet",
+    icon: Smartphone,
+    id: "qalifleet",
+    defaultOpen: false,
+    hidden: !canSeeQaliFleet(String(user?.role ?? "")),
+    items: [
+      { icon: LayoutDashboard, label: "Overview", id: "qalifleet-overview", href: "/dashboard/qalifleet" },
+      { icon: CheckSquare, label: "Approvals", id: "qalifleet-approvals", href: "/dashboard/qalifleet/approvals" },
+      { icon: History, label: "Records", id: "qalifleet-records", href: "/dashboard/qalifleet/records" },
+      {
+        icon: KeyRound,
+        label: "Phones & PINs",
+        id: "qalifleet-phones",
+        href: "/dashboard/qalifleet/phones",
+        hidden: !canManageQaliFleet(String(user?.role ?? "")),
+      },
+      {
+        icon: Settings,
+        label: "Fleet setup",
+        id: "qalifleet-setup",
+        href: "/dashboard/qalifleet/setup",
+        hidden: !canManageQaliFleet(String(user?.role ?? "")),
+      },
     ],
   },
   {
