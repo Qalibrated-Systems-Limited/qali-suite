@@ -173,7 +173,8 @@ suite("the QaliFleet module", () => {
     expect(setup.vehicles.find((v) => v.id === "T-01").driver).toBe("Peter Mwale");
     expect(setup.documents.find((d) => d.owner === "EX-01")).toMatchObject({ state: "due", ref: "DL-1" });
     const stored = await withTenant(co, (tx) => fleet.getFleetSetup(tx));
-    expect(stored.data.drivers).toEqual(["Peter Mwale"]);
+    // John Banda stays a driver without a truck; Peter Mwale is added.
+    expect(stored.data.drivers).toEqual(["John Banda", "Peter Mwale"]);
   });
 
   it("loads a whole setup from a file and drops PINs and passwords", async () => {
@@ -197,5 +198,78 @@ suite("the QaliFleet module", () => {
     expect(all.rows[1]).toMatchObject({ summary: "Quarry to Site A · 42 km", vehicle: "T-01 · ABZ 1021", userName: "John Banda" });
     const trips = await web.getQaliFleetRecords({ type: "trip" });
     expect(trips.rows).toHaveLength(1);
+  });
+  it("registers a fleet from nothing: a truck, then a new driver with a PIN who signs in on a company phone and gets it", async () => {
+    await admin`DELETE FROM fleet_mobile_setup`;
+    await admin`UPDATE companies SET max_users = 50 WHERE id = ${co}`;
+    as("fleet", "Fleet Manager");
+    const truck = await web.saveVehicleRecord(
+      null,
+      form({ isNew: "1", kind: "truck", id: "t-07", reg: "kdq 701x", make: "Isuzu FVZ", year: "2021", use: "Tipper / aggregates", capacity: "10", serviceKm: "10000", status: "Active" }),
+    );
+    expect(truck).toMatchObject({ success: true });
+    expect((await web.saveVehicleRecord(null, form({ isNew: "1", kind: "truck", id: "T-07", reg: "KDQ 702X" }))).error).toMatch(/already a vehicle/);
+
+    const reg = await web.registerDriver(
+      null,
+      form({ who: "new", name: "Mary Achieng", phone: "0712345678", licenceNo: "DL-123", licenceExpires: "2027-06-30", vehicle: "T-07", pin: "2580" }),
+    );
+    expect(reg).toMatchObject({ success: true });
+    expect((await web.registerDriver(null, form({ who: "new", name: "mary achieng" }))).error).toMatch(/already in QaliSuite/);
+
+    const [mary] = await admin`SELECT u.id, u.email, u.role, u.password_hash, a.status FROM users u JOIN user_company_access a ON a.user_id = u.id WHERE u.name = 'Mary Achieng'`;
+    expect(mary).toMatchObject({ role: "Employee", password_hash: null, status: "active" });
+    expect(mary.email).toMatch(/@drivers\.qalifleet\.invalid$/);
+
+    const view = await web.getQaliFleetSetup();
+    expect(view.vehicles).toMatchObject([{ id: "T-07", reg: "KDQ 701X", driver: "Mary Achieng" }]);
+    expect(view.drivers).toMatchObject([{ name: "Mary Achieng", vehicle: "T-07", phone: "0712345678", hasPin: true, userId: mary.id, licence: { expires: "2027-06-30" } }]);
+
+    // The phone: enrol, sign in with the PIN set on the web, and get the truck.
+    const { enrolmentCode } = await withTenant(co, (tx) => repo.createSharedDevice(tx, { companyId: co, label: "T-07 cab", actor: ACTOR }));
+    const enrolled = await auth.enrolDevice({ code: enrolmentCode, platform: "android", model: "A15", appVersion: "0.2.0+2" });
+    const signed = await auth.signInWithPin(enrolled.data.deviceSecret, { userId: mary.id, pin: "2580", appVersion: "" });
+    expect(signed.ok).toBe(true);
+    const phone = await pull(signed.data.accessToken);
+    expect(phone.setup.data.trucks[0]).toMatchObject({ id: "T-07", driver: "Mary Achieng" });
+    expect(phone.setup.data.drivers).toEqual(["Mary Achieng"]);
+    expect(phone.setup.data.mandatories[0]).toMatchObject({ owner: "Mary Achieng", item: "Driver licence", expires: "2027-06-30" });
+  });
+
+  it("registers someone already in QaliSuite, retires a vehicle, and removes a driver with their PIN", async () => {
+    as("fleet", "Fleet Manager");
+    const reg = await web.registerDriver(null, form({ who: "existing", userId: U.staff, vehicle: "EX-01", pin: "1357" }));
+    expect(reg.success).toBe(true);
+    let view = await web.getQaliFleetSetup();
+    expect(view.vehicles.find((v) => v.id === "EX-01").driver).toBe("Sam Kiprop");
+
+    expect((await web.retireVehicleRecord(null, form({ id: "EX-01", action: "retire", reason: "" }))).error).toMatch(/Say why/);
+    expect((await web.retireVehicleRecord(null, form({ id: "EX-01", action: "retire", reason: "Sold" }))).success).toBe(true);
+    view = await web.getQaliFleetSetup();
+    expect(view.vehicles.find((v) => v.id === "EX-01")).toMatchObject({ retired: true, driver: "" });
+    expect(view.drivers.find((d) => d.name === "Sam Kiprop")).toMatchObject({ vehicle: null, hasPin: true });
+
+    expect((await web.removeFleetDriver(null, form({ name: "Sam Kiprop" }))).success).toBe(true);
+    view = await web.getQaliFleetSetup();
+    expect(view.drivers.map((d) => d.name)).toEqual(["John Banda"]);
+    const pins = await admin`SELECT 1 FROM mobile_pins WHERE user_id = ${U.staff}`;
+    expect(pins).toHaveLength(0);
+    const [sam] = await admin`SELECT status FROM users WHERE id = ${U.staff}`;
+    expect(sam.status).toBe("active");
+  });
+
+  it("keeps to the plan's number of users when registering a new driver", async () => {
+    await admin`UPDATE companies SET max_users = 5 WHERE id = ${co}`;
+    as("fleet", "Fleet Manager");
+    const out = await web.registerDriver(null, form({ who: "new", name: "One Too Many" }));
+    expect(out.error).toMatch(/This plan allows 5 users/);
+  });
+
+  it("does not let an approver register vehicles or drivers", async () => {
+    as("md", "Managing Director");
+    await expect(web.saveVehicleRecord(null, form({ isNew: "1", kind: "truck", id: "T-09", reg: "KDZ 9" }))).resolves.toMatchObject({ error: expect.any(String) });
+    await expect(web.registerDriver(null, form({ who: "new", name: "Someone New" }))).resolves.toMatchObject({ error: expect.any(String) });
+    const [n] = await admin`SELECT count(*)::int AS n FROM users WHERE name = 'Someone New'`;
+    expect(n.n).toBe(0);
   });
 });

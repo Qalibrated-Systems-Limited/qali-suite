@@ -82,6 +82,17 @@ export interface FleetVehicle {
   name: string;
   reg: string;
   driver: string;
+  status: string;
+  retired: boolean;
+  /** The fields the registration form edits. */
+  make: string;
+  model: string;
+  type: string;
+  year: number | null;
+  use: string;
+  capacity: number | null;
+  serviceKm: number | null;
+  owner: string;
 }
 
 export const ENTRY_LABELS: Record<string, string> = {
@@ -114,20 +125,34 @@ const num = (v: unknown) => {
 };
 const fmtNum = (v: unknown) => num(v).toLocaleString("en-KE");
 
+const numOrNull = (v: unknown) => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+
 export function vehiclesOf(setup: Json): FleetVehicle[] {
+  const common = (v: Json) => ({
+    id: str(v.id),
+    reg: str(v.reg),
+    status: str(v.status) || "Active",
+    retired: str(v.status) === "Retired",
+    make: str(v.make),
+    model: str(v.model),
+    type: str(v.type),
+    year: numOrNull(v.year),
+    use: str(v.use),
+    capacity: numOrNull(v.capacity),
+    serviceKm: numOrNull(v.serviceKm),
+    owner: str(v.owner),
+  });
   return [
     ...list(setup, "trucks").map((t) => ({
-      id: str(t.id),
+      ...common(t),
       kind: "truck" as const,
       name: str(t.make),
-      reg: str(t.reg),
       driver: str(t.driver),
     })),
     ...list(setup, "equipment").map((e) => ({
-      id: str(e.id),
+      ...common(e),
       kind: "machine" as const,
       name: [e.type, e.make, e.model].filter(Boolean).map(str).join(" "),
-      reg: str(e.reg),
       driver: str(e.operator),
     })),
   ];

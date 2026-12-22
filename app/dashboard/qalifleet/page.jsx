@@ -17,13 +17,13 @@ export default async function QaliFleetOverviewPage() {
   if (!o.setup) {
     return (
       <Alert type="warning">
-        The phones have nothing to start from yet: no trucks, machines or drivers.{" "}
+        No fleet yet: register your trucks, machines and drivers so the phones have something to start from.{" "}
         {o.canManage ? (
           <>
-            Load them in <Link href="/dashboard/qalifleet/setup" style={{ textDecoration: "underline", fontWeight: 600 }}>Fleet setup</Link>.
+            Do it in <Link href="/dashboard/qalifleet/setup" style={{ textDecoration: "underline", fontWeight: 600 }}>Fleet setup</Link>.
           </>
         ) : (
-          "Ask a fleet manager to load the fleet setup."
+          "Ask a fleet manager to register the fleet."
         )}
       </Alert>
     );

@@ -93,9 +93,9 @@ describe("describeEvent and vehiclesOf", () => {
   });
 
   it("lists trucks and machines with their driver", () => {
-    expect(vehiclesOf(SETUP)).toEqual([
-      { id: "T-01", kind: "truck", name: "HOWO", reg: "ABZ 1021", driver: "John Banda" },
-      { id: "EX-01", kind: "machine", name: "Excavator Komatsu PC210", reg: "", driver: "" },
+    expect(vehiclesOf(SETUP)).toMatchObject([
+      { id: "T-01", kind: "truck", name: "HOWO", reg: "ABZ 1021", driver: "John Banda", status: "Active", retired: false },
+      { id: "EX-01", kind: "machine", name: "Excavator Komatsu PC210", reg: "", driver: "", type: "Excavator", model: "PC210" },
     ]);
   });
 });

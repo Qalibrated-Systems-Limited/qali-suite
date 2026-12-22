@@ -92,8 +92,11 @@ QaliSuite → **QaliFleet** in the sidebar (`/dashboard/qalifleet`) is the offic
 | Approvals | the same; deciding needs the role | approve or reject document renewals, confirm or reject declared cash |
 | Records | the same | every entry and decision from the phones, newest first, by type |
 | Phones & PINs | fleet managers | register company phones (code shown once), new codes, remove phones, driver PINs |
-| Fleet setup | fleet managers | who drives each truck or machine, documents and their dates, settings, load or download the whole setup |
+| Fleet setup | fleet managers | register, edit and retire trucks and machines; register drivers and operators (a new QaliSuite person, or one already there) with licence, vehicle and PIN; documents and their dates; settings; load or download the whole setup |
 
 Roles are in `lib/mobile/fleet.ts`. A decision made on the web is stored as an event, like one made on a phone,
 so every phone applies it at its next sync. A change to the setup bumps its version, so phones reload it.
-`npm run mobile:fleet-setup` and `npm run mobile:dev-phone` still work, for scripts and first setup.
+A company can start with no setup and register everything here. A new driver without an email gets a
+QaliSuite login with no password, on an address that cannot receive mail, so they sign in only with a PIN on a
+company phone; they count towards the plan's users. Rules: `lib/mobile/fleetSetup.ts`.
+`npm run mobile:fleet-setup` and `npm run mobile:dev-phone` still work, for scripts.
